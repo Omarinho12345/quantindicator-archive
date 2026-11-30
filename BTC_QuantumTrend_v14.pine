@@ -1,0 +1,262 @@
+// ═══════════════════════════════════════════════════════════════════════════════
+// QUANTUM TREND v14.0 - Mathematical Expectancy
+// ═══════════════════════════════════════════════════════════════════════════════
+//
+// CORE TECHNOLOGY:
+// 1. TREND FILTER (The "Wind"):
+//    - Problem: Counter-trend trades have lower win rates and smaller moves.
+//    - Solution: Long ONLY if Close > EMA(200). Short ONLY if Close < EMA(200).
+//    - Result: We trade with the "Big Money" flow.
+//
+// 2. FIXED RISK/REWARD (The "Math"):
+//    - Problem: v13's Trailing Stop created negative expectancy (Risk 3.0 / Reward 1.0).
+//    - Solution: Fixed TP 3.0 ATR / Fixed SL 2.0 ATR.
+//    - Math: (55% Win * 3.0) - (45% Loss * 2.0) = +0.75 Expectancy.
+//
+// 3. VOLATILITY FLOOR (The "Gatekeeper"):
+//    - Kept from v13 to filter out low-volatility "chop" and cover commissions.
+//
+// 4. QUANTUM PERSISTENCE CORE (v12):
+//    - Retains Smoothed Z-Scores and Signal Persistence for stability.
+//
+// ═══════════════════════════════════════════════════════════════════════════════
+
+//@version=5
+strategy("Quantum Trend v14.0", shorttitle="QT14", overlay=true, pyramiding=0, default_qty_type=strategy.percent_of_equity, default_qty_value=100, initial_capital=10000, commission_type=strategy.commission.percent, commission_value=0.075, slippage=1, max_bars_back=2000)
+
+// ═══════════════════════════════════════════════════════════════════════════════
+// ⚙️ INPUTS
+// ═══════════════════════════════════════════════════════════════════════════════
+
+// ML SETTINGS
+g1 = "══ SMOOTHED ML CORE ══"
+neighbors_count = input.int(8, "Neighbor Count (k)", minval=1, maxval=100, group=g1)
+max_bars = input.int(2000, "Training History", minval=100, maxval=5000, group=g1)
+conf_threshold = input.int(75, "Confidence Threshold %", minval=50, maxval=100, group=g1)
+z_lookback = input.int(100, "Z-Score Lookback", minval=20, group=g1)
+smooth_len = input.int(3, "Feature Smoothing (SMA)", minval=1, group=g1)
+
+// FILTERS
+g2 = "══ TREND & FILTERS ══"
+persistence_len = input.int(2, "Signal Persistence (Bars)", minval=1, group=g2)
+use_trend_filter = input.bool(true, "Use EMA 200 Trend Filter", group=g2)
+trend_len = input.int(200, "Trend EMA Length", minval=50, group=g2)
+use_vol_floor = input.bool(true, "Use Volatility Floor", group=g2)
+vol_floor_len = input.int(100, "Vol Floor Lookback", minval=20, group=g2)
+use_garch = input.bool(true, "Use GARCH Volatility", group=g2)
+
+// RISK MANAGEMENT
+g3 = "══ FIXED RISK/REWARD ══"
+atr_len = input.int(14, "ATR Length", group=g3)
+sl_mult = input.float(2.0, "Stop Loss (ATR)", step=0.1, group=g3)
+tp_mult = input.float(3.0, "Take Profit (ATR)", step=0.1, group=g3)
+
+// ═══════════════════════════════════════════════════════════════════════════════
+// 📐 SMOOTHED FEATURE ENGINEERING
+// ═══════════════════════════════════════════════════════════════════════════════
+
+// Z-Score Function: (x - mean) / stdev
+get_z_score(src, len) =>
+    avg = ta.sma(src, len)
+    std = ta.stdev(src, len)
+    std != 0 ? (src - avg) / std : 0
+
+// Feature 1: Smoothed RSI Z-Score (Momentum Trend)
+rsi = ta.rsi(close, 14)
+z_rsi = get_z_score(rsi, z_lookback)
+f1 = ta.sma(z_rsi, smooth_len)
+
+// Feature 2: Smoothed Slope Z-Score (Price Action Trend)
+slope = close - close[1]
+z_slope = get_z_score(slope, z_lookback)
+f2 = ta.sma(z_slope, smooth_len)
+
+// Feature 3: Smoothed Volatility Z-Score (ATR Trend)
+atr = ta.atr(14)
+z_atr = get_z_score(atr, z_lookback)
+f3 = ta.sma(z_atr, smooth_len)
+
+// ═══════════════════════════════════════════════════════════════════════════════
+// 🌋 GARCH(1,1) VOLATILITY MODEL
+// ═══════════════════════════════════════════════════════════════════════════════
+
+// GARCH Parameters
+garch_alpha = 0.15
+garch_beta = 0.80
+
+// Calculate Log Returns
+ret = math.log(close / close[1])
+ret_sq = math.pow(ret, 2)
+
+// GARCH Recursion
+var float garch_var = 0.0
+var float long_run_var = 0.0
+
+// Initialize
+variance_100 = ta.variance(ret, 100)
+if bar_index == 100
+    long_run_var := variance_100
+    garch_var := long_run_var
+
+// Update
+omega = (1.0 - garch_alpha - garch_beta) * long_run_var
+garch_var := omega + garch_alpha * ret_sq + garch_beta * nz(garch_var[1], long_run_var)
+
+// Volatility Regime
+garch_vol = math.sqrt(garch_var)
+vol_expanding = garch_vol > garch_vol[1]
+vol_high = garch_vol > ta.sma(garch_vol, 50)
+garch_ok = use_garch ? (vol_expanding or vol_high) : true
+
+// ═══════════════════════════════════════════════════════════════════════════════
+// 🌊 TREND & VOLATILITY FILTERS
+// ═══════════════════════════════════════════════════════════════════════════════
+
+// 1. Trend Filter (EMA 200)
+ema_trend = ta.ema(close, trend_len)
+trend_bull = close > ema_trend
+trend_bear = close < ema_trend
+trend_ok_long = use_trend_filter ? trend_bull : true
+trend_ok_short = use_trend_filter ? trend_bear : true
+
+// 2. Volatility Floor
+avg_atr = ta.sma(atr, vol_floor_len)
+vol_floor_ok = use_vol_floor ? (atr > avg_atr) : true
+
+// ═══════════════════════════════════════════════════════════════════════════════
+// 🤖 WEIGHTED k-NN (SMOOTHED CORE)
+// ═══════════════════════════════════════════════════════════════════════════════
+
+// Lorentzian Distance on Smoothed Features
+get_dist(i) =>
+    d = 0.0
+    d += math.log(1 + math.abs(f1 - f1[i]))
+    d += math.log(1 + math.abs(f2 - f2[i]))
+    d += math.log(1 + math.abs(f3 - f3[i]))
+    d
+
+// Rational Quadratic Kernel
+get_weight(dist) =>
+    w = 1.0 - (math.pow(dist, 2) / (math.pow(dist, 2) + 1.0))
+    math.max(0, w)
+
+var float prediction = 0.0
+var float confidence = 0.0
+
+if barstate.isconfirmed
+    var float[] distances = array.new_float(0)
+    var int[] indices = array.new_int(0)
+    array.clear(distances)
+    array.clear(indices)
+    
+    // 1. Find Neighbors
+    for i = 1 to math.min(bar_index, max_bars)
+        dist = get_dist(i)
+        
+        if array.size(distances) < neighbors_count
+            array.push(distances, dist)
+            array.push(indices, i)
+        else
+            max_dist = array.max(distances)
+            if dist < max_dist
+                idx = array.indexof(distances, max_dist)
+                array.set(distances, idx, dist)
+                array.set(indices, idx, i)
+    
+    // 2. Weighted Voting
+    bullish_weight = 0.0
+    bearish_weight = 0.0
+    total_weight = 0.0
+    
+    for i = 0 to array.size(indices) - 1
+        idx = array.get(indices, i)
+        dist = array.get(distances, i)
+        weight = get_weight(dist)
+        
+        if idx > 4
+            p_start = close[idx]
+            p_end = close[idx - 4]
+            if p_end > p_start
+                bullish_weight += weight
+            else
+                bearish_weight += weight
+            total_weight += weight
+            
+    // 3. Probability
+    if total_weight > 0
+        bull_prob = bullish_weight / total_weight
+        bear_prob = bearish_weight / total_weight
+        prediction := bull_prob > bear_prob ? 1.0 : -1.0
+        confidence := math.max(bull_prob, bear_prob) * 100
+    else
+        confidence := 0.0
+
+// ═══════════════════════════════════════════════════════════════════════════════
+// 🚦 SIGNAL GENERATION
+// ═══════════════════════════════════════════════════════════════════════════════
+
+// Raw ML Signal
+ml_bull = prediction > 0 and confidence >= conf_threshold
+ml_bear = prediction < 0 and confidence >= conf_threshold
+
+// Persistence Check
+persistent_bull = true
+persistent_bear = true
+
+for i = 0 to persistence_len - 1
+    if prediction[i] <= 0
+        persistent_bull := false
+    if prediction[i] >= 0
+        persistent_bear := false
+
+// Combined
+long_signal = ml_bull and persistent_bull and garch_ok and vol_floor_ok and trend_ok_long
+short_signal = ml_bear and persistent_bear and garch_ok and vol_floor_ok and trend_ok_short
+
+// ═══════════════════════════════════════════════════════════════════════════════
+// 🛡️ RISK MANAGEMENT (FIXED R:R)
+// ═══════════════════════════════════════════════════════════════════════════════
+
+if long_signal and strategy.position_size == 0
+    sl = close - atr * sl_mult
+    tp = close + atr * tp_mult
+    strategy.entry("Long", strategy.long)
+    strategy.exit("Exit Long", "Long", stop=sl, limit=tp)
+
+if short_signal and strategy.position_size == 0
+    sl = close + atr * sl_mult
+    tp = close - atr * tp_mult
+    strategy.entry("Short", strategy.short)
+    strategy.exit("Exit Short", "Short", stop=sl, limit=tp)
+
+// ═══════════════════════════════════════════════════════════════════════════════
+// 📊 VISUALIZATION
+// ═══════════════════════════════════════════════════════════════════════════════
+
+// Plot Trend Filter
+plot(ema_trend, "EMA 200", color=color.blue, linewidth=2)
+
+if barstate.islast
+    var table dash = table.new(position.top_right, 2, 7, bgcolor=color.new(color.black, 20))
+    table.cell(dash, 0, 0, "⚛️ QUANTUM TREND v14", text_color=color.white)
+    
+    table.cell(dash, 0, 1, "Prediction", text_color=color.white)
+    pred_text = prediction > 0 ? "BULLISH" : "BEARISH"
+    pred_col = prediction > 0 ? color.lime : color.red
+    table.cell(dash, 1, 1, pred_text, text_color=pred_col)
+    
+    table.cell(dash, 0, 2, "Confidence", text_color=color.white)
+    conf_col = confidence >= conf_threshold ? color.lime : color.yellow
+    table.cell(dash, 1, 2, str.tostring(confidence, "#.1") + "%", text_color=conf_col)
+    
+    table.cell(dash, 0, 3, "Trend", text_color=color.white)
+    trend_text = close > ema_trend ? "UP" : "DOWN"
+    trend_col = close > ema_trend ? color.lime : color.red
+    table.cell(dash, 1, 3, trend_text, text_color=trend_col)
+    
+    wr = strategy.wintrades / strategy.closedtrades * 100
+    table.cell(dash, 0, 5, "Win Rate", text_color=color.white)
+    table.cell(dash, 1, 5, str.tostring(wr, "#.1") + "%", text_color=wr > 50 ? color.lime : color.red)
+
+plotshape(long_signal, "QT Buy", shape.triangleup, location.belowbar, color.lime, size=size.small, text="QT14")
+plotshape(short_signal, "QT Sell", shape.triangledown, location.abovebar, color.red, size=size.small, text="QT14")

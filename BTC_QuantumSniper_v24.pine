@@ -1,0 +1,100 @@
+// ═══════════════════════════════════════════════════════════════════════════════
+// QUANTUM SNIPER v24.0 - THE 5M STRUCTURE
+// ═══════════════════════════════════════════════════════════════════════════════
+//
+// DIAGNOSIS: v23 failed due to "Death by Scratches" (Fees/Slippage killed small trades).
+// AXIOM: To beat Fees, you need Target >> Fees.
+// FIX: Trade 5m Structure on 1m Chart.
+// LOGIC: 5m RSI Oversold + 5m BB Lower -> Wait for 1m Entry.
+// TARGET: 5m Middle Band (Mean Reversion). Usually > 0.8% move.
+//
+// ═══════════════════════════════════════════════════════════════════════════════
+
+//@version=5
+strategy("Quantum Sniper v24 [HTF]", shorttitle="QS24", overlay=true, initial_capital=1000, commission_type=strategy.commission.percent, commission_value=0.04, slippage=2, max_bars_back=5000)
+
+// ═══════════════════════════════════════════════════════════════════════════════
+// ⚙️ INPUTS
+// ═══════════════════════════════════════════════════════════════════════════════
+
+// 1. HTF SETUP (The Big Picture)
+htf_tf       = input.timeframe("5", "Structure Timeframe")
+htf_rsi_len  = input.int(14, "HTF RSI Length")
+htf_rsi_os   = input.int(30, "HTF Oversold (Buy Setup)")
+htf_rsi_ob   = input.int(70, "HTF Overbought (Sell Setup)")
+htf_bb_len   = input.int(20, "HTF BB Length")
+htf_bb_mult  = input.float(2.0, "HTF BB Multiplier")
+
+// 2. LTF TRIGGER (The Sniper Shot)
+ltf_rsi_len  = input.int(7, "LTF RSI Length")
+ltf_rsi_buy  = input.int(30, "LTF RSI Buy Trigger")
+ltf_rsi_sell = input.int(70, "LTF RSI Sell Trigger")
+
+// 3. RISK
+sl_pct       = input.float(1.0, "Technical Stop %") // Wide enough for 5m volatility
+
+// ═══════════════════════════════════════════════════════════════════════════════
+// 🔭 HTF ANALYSIS (5m)
+// ═══════════════════════════════════════════════════════════════════════════════
+
+// HTF RSI
+htf_rsi_raw = ta.rsi(close, htf_rsi_len)
+htf_rsi = request.security(syminfo.tickerid, htf_tf, htf_rsi_raw)
+
+// HTF BB (Targets)
+[htf_mid, htf_upper, htf_lower] = request.security(syminfo.tickerid, htf_tf, ta.bb(close, htf_bb_len, htf_bb_mult))
+
+// HTF Condition
+// We are "Setup" if HTF RSI is extreme OR Price is outside HTF Bands
+setup_long_htf  = htf_rsi < htf_rsi_os or close < htf_lower
+setup_short_htf = htf_rsi > htf_rsi_ob or close > htf_upper
+
+// ═══════════════════════════════════════════════════════════════════════════════
+// 🎯 LTF TRIGGER (1m)
+// ═══════════════════════════════════════════════════════════════════════════════
+
+// LTF RSI
+ltf_rsi = ta.rsi(close, ltf_rsi_len)
+
+// Trigger: We are Setup on HTF + We get a Signal on LTF
+trigger_long  = setup_long_htf and ta.crossover(ltf_rsi, ltf_rsi_buy)
+trigger_short = setup_short_htf and ta.crossunder(ltf_rsi, ltf_rsi_sell)
+
+// ═══════════════════════════════════════════════════════════════════════════════
+// 🔫 EXECUTION (DYNAMIC TARGETS)
+// ═══════════════════════════════════════════════════════════════════════════════
+
+if trigger_long and strategy.position_size == 0
+    strategy.entry("QS24 Buy", strategy.long)
+    // Target: Return to HTF Mean (Middle Band)
+    // Stop: Fixed % (Safety)
+    strategy.exit("TP/SL", "QS24 Buy", limit=htf_mid, stop=close * (1 - sl_pct/100))
+
+if trigger_short and strategy.position_size == 0
+    strategy.entry("QS24 Sell", strategy.short)
+    // Target: Return to HTF Mean
+    strategy.exit("TP/SL", "QS24 Sell", limit=htf_mid, stop=close * (1 + sl_pct/100))
+
+// ═══════════════════════════════════════════════════════════════════════════════
+// 📟 DASHBOARD
+// ═══════════════════════════════════════════════════════════════════════════════
+if barstate.islast
+    var table dash = table.new(position.top_right, 2, 7, bgcolor=color.new(color.black, 20))
+    table.cell(dash, 0, 0, "🔭 QS24 HTF", text_color=color.lime)
+    
+    table.cell(dash, 0, 1, "HTF RSI (5m)", text_color=color.white)
+    table.cell(dash, 1, 1, str.tostring(htf_rsi, "#.1"), text_color=htf_rsi < htf_rsi_os ? color.lime : htf_rsi > htf_rsi_ob ? color.orange : color.gray)
+
+    table.cell(dash, 0, 2, "Setup Status", text_color=color.white)
+    table.cell(dash, 1, 2, setup_long_htf ? "LONG READY" : setup_short_htf ? "SHORT READY" : "WAITING", text_color=setup_long_htf ? color.lime : setup_short_htf ? color.red : color.gray)
+
+    table.cell(dash, 0, 3, "Target", text_color=color.white)
+    table.cell(dash, 1, 3, "5m Middle Band", text_color=color.aqua)
+
+    table.cell(dash, 0, 4, "Win Rate", text_color=color.white)
+    wr = strategy.wintrades / strategy.closedtrades * 100
+    table.cell(dash, 1, 4, str.tostring(wr, "#.1") + "%", text_color=wr > 60 ? color.lime : color.yellow)
+    
+    table.cell(dash, 0, 5, "Net PnL", text_color=color.white)
+    pnl = strategy.netprofit
+    table.cell(dash, 1, 5, str.tostring(pnl, "#.2"), text_color=pnl > 0 ? color.lime : color.red)

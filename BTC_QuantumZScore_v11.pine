@@ -1,0 +1,277 @@
+// ═══════════════════════════════════════════════════════════════════════════════
+// QUANTUM Z-SCORE v11.0 - Stabilization & Precision
+// ═══════════════════════════════════════════════════════════════════════════════
+//
+// CORE TECHNOLOGY:
+// 1. ROLLING Z-SCORE NORMALIZATION:
+//    - Replaces "Log-Returns" (v10) which were too noisy.
+//    - Formula: z = (x - μ) / σ
+//    - Converts indicators into "Standard Deviations from Mean".
+//    - Result: Smooth, stationary features that preserve signal shape.
+//
+// 2. ADX TREND FILTER:
+//    - Prevents fading strong trends.
+//    - Rule: If ADX > 30, we only trade if the ML signal is extremely strong.
+//
+// 3. GARCH(1,1) VOLATILITY:
+//    - Nobel Prize math to predict future volatility regimes.
+//
+// 4. WEIGHTED k-NN (Z-SCORE CORE):
+//    - ML engine trained on Z-Score features.
+//
+// ═══════════════════════════════════════════════════════════════════════════════
+
+//@version=5
+strategy("Quantum Z-Score v11.0", shorttitle="QZ11", overlay=true, pyramiding=0, default_qty_type=strategy.percent_of_equity, default_qty_value=100, initial_capital=10000, commission_type=strategy.commission.percent, commission_value=0.075, slippage=1, max_bars_back=2000)
+
+// ═══════════════════════════════════════════════════════════════════════════════
+// ⚙️ INPUTS
+// ═══════════════════════════════════════════════════════════════════════════════
+
+// ML SETTINGS
+g1 = "══ Z-SCORE ML CORE ══"
+neighbors_count = input.int(8, "Neighbor Count (k)", minval=1, maxval=100, group=g1)
+max_bars = input.int(2000, "Training History", minval=100, maxval=5000, group=g1)
+conf_threshold = input.int(70, "Confidence Threshold %", minval=50, maxval=100, group=g1)
+z_lookback = input.int(100, "Z-Score Lookback", minval=20, group=g1)
+
+// FILTERS
+g2 = "══ FILTERS ══"
+use_garch = input.bool(true, "Use GARCH Volatility", group=g2)
+use_adx = input.bool(true, "Use ADX Trend Filter", group=g2)
+use_entropy = input.bool(true, "Use Entropy Filter", group=g2)
+entropy_threshold = input.float(3.5, "Max Entropy", step=0.1, group=g2)
+
+// RISK MANAGEMENT
+g3 = "══ RISK MANAGEMENT ══"
+atr_len = input.int(14, "ATR Length", group=g3)
+sl_mult = input.float(2.5, "Stop Loss (ATR)", step=0.1, group=g3)
+tp_mult = input.float(3.0, "Take Profit (ATR)", step=0.1, group=g3)
+
+// ═══════════════════════════════════════════════════════════════════════════════
+// 📐 Z-SCORE FEATURE ENGINEERING
+// ═══════════════════════════════════════════════════════════════════════════════
+
+// Z-Score Function: (x - mean) / stdev
+get_z_score(src, len) =>
+    avg = ta.sma(src, len)
+    std = ta.stdev(src, len)
+    std != 0 ? (src - avg) / std : 0
+
+// Feature 1: RSI Z-Score (Momentum)
+rsi = ta.rsi(close, 14)
+f1 = get_z_score(rsi, z_lookback)
+
+// Feature 2: CCI Z-Score (Cyclical)
+cci = ta.cci(close, 20)
+f2 = get_z_score(cci, z_lookback)
+
+// Feature 3: Volume Z-Score (Participation)
+f3 = get_z_score(volume, z_lookback)
+
+// Feature 4: Volatility Z-Score (ATR)
+atr = ta.atr(14)
+f4 = get_z_score(atr, z_lookback)
+
+// Feature 5: Price Change Z-Score (Action)
+roc = ta.roc(close, 1)
+f5 = get_z_score(roc, z_lookback)
+
+// ═══════════════════════════════════════════════════════════════════════════════
+// 🌋 GARCH(1,1) VOLATILITY MODEL
+// ═══════════════════════════════════════════════════════════════════════════════
+
+// GARCH Parameters
+garch_alpha = 0.15
+garch_beta = 0.80
+
+// Calculate Log Returns
+ret = math.log(close / close[1])
+ret_sq = math.pow(ret, 2)
+
+// GARCH Recursion
+var float garch_var = 0.0
+var float long_run_var = 0.0
+
+// Initialize
+variance_100 = ta.variance(ret, 100)
+if bar_index == 100
+    long_run_var := variance_100
+    garch_var := long_run_var
+
+// Update
+omega = (1.0 - garch_alpha - garch_beta) * long_run_var
+garch_var := omega + garch_alpha * ret_sq + garch_beta * nz(garch_var[1], long_run_var)
+
+// Volatility Regime
+garch_vol = math.sqrt(garch_var)
+vol_expanding = garch_vol > garch_vol[1]
+vol_high = garch_vol > ta.sma(garch_vol, 50)
+garch_ok = use_garch ? (vol_expanding or vol_high) : true
+
+// ═══════════════════════════════════════════════════════════════════════════════
+// 🌊 ADX & ENTROPY FILTERS
+// ═══════════════════════════════════════════════════════════════════════════════
+
+// ADX Filter
+[diplus, diminus, adx] = ta.dmi(14, 14)
+// If ADX > 30, trend is strong. We need extra confirmation to fade it.
+adx_strong = adx > 30
+adx_ok = use_adx ? (not adx_strong) : true
+
+// Entropy Filter
+change = close - close[1]
+max_change = ta.highest(math.abs(change), 20)
+bin_size = max_change / 5
+c1 = 0.0, c2 = 0.0, c3 = 0.0, c4 = 0.0, c5 = 0.0
+for i = 0 to 19
+    val = math.abs(change[i])
+    if val <= bin_size
+        c1 += 1
+    else if val <= bin_size * 2
+        c2 += 1
+    else if val <= bin_size * 3
+        c3 += 1
+    else if val <= bin_size * 4
+        c4 += 1
+    else
+        c5 += 1
+p1 = c1/20, p2 = c2/20, p3 = c3/20, p4 = c4/20, p5 = c5/20
+plog(p) => p > 0 ? p * (math.log(p) / math.log(2)) : 0
+entropy = -(plog(p1) + plog(p2) + plog(p3) + plog(p4) + plog(p5))
+entropy_ok = use_entropy ? (entropy < entropy_threshold) : true
+
+// ═══════════════════════════════════════════════════════════════════════════════
+// 🤖 WEIGHTED k-NN (Z-SCORE CORE)
+// ═══════════════════════════════════════════════════════════════════════════════
+
+// Lorentzian Distance on Z-Scores
+get_dist(i) =>
+    d = 0.0
+    d += math.log(1 + math.abs(f1 - f1[i]))
+    d += math.log(1 + math.abs(f2 - f2[i]))
+    d += math.log(1 + math.abs(f3 - f3[i]))
+    d += math.log(1 + math.abs(f4 - f4[i]))
+    d += math.log(1 + math.abs(f5 - f5[i]))
+    d
+
+// Rational Quadratic Kernel
+get_weight(dist) =>
+    w = 1.0 - (math.pow(dist, 2) / (math.pow(dist, 2) + 1.0))
+    math.max(0, w)
+
+var float prediction = 0.0
+var float confidence = 0.0
+
+if barstate.isconfirmed
+    var float[] distances = array.new_float(0)
+    var int[] indices = array.new_int(0)
+    array.clear(distances)
+    array.clear(indices)
+    
+    // 1. Find Neighbors
+    for i = 1 to math.min(bar_index, max_bars)
+        dist = get_dist(i)
+        
+        if array.size(distances) < neighbors_count
+            array.push(distances, dist)
+            array.push(indices, i)
+        else
+            max_dist = array.max(distances)
+            if dist < max_dist
+                idx = array.indexof(distances, max_dist)
+                array.set(distances, idx, dist)
+                array.set(indices, idx, i)
+    
+    // 2. Weighted Voting
+    bullish_weight = 0.0
+    bearish_weight = 0.0
+    total_weight = 0.0
+    
+    for i = 0 to array.size(indices) - 1
+        idx = array.get(indices, i)
+        dist = array.get(distances, i)
+        weight = get_weight(dist)
+        
+        if idx > 4
+            p_start = close[idx]
+            p_end = close[idx - 4]
+            if p_end > p_start
+                bullish_weight += weight
+            else
+                bearish_weight += weight
+            total_weight += weight
+            
+    // 3. Probability
+    if total_weight > 0
+        bull_prob = bullish_weight / total_weight
+        bear_prob = bearish_weight / total_weight
+        prediction := bull_prob > bear_prob ? 1.0 : -1.0
+        confidence := math.max(bull_prob, bear_prob) * 100
+    else
+        confidence := 0.0
+
+// ═══════════════════════════════════════════════════════════════════════════════
+// 🚦 SIGNAL GENERATION
+// ═══════════════════════════════════════════════════════════════════════════════
+
+// ML Signal
+ml_long = prediction > 0 and confidence >= conf_threshold
+ml_short = prediction < 0 and confidence >= conf_threshold
+
+// Special Case: Override ADX Filter if Confidence is Extreme (> 85%)
+high_conviction = confidence > 85
+final_adx_ok = adx_ok or high_conviction
+
+// Combined
+long_signal = ml_long and garch_ok and entropy_ok and final_adx_ok
+short_signal = ml_short and garch_ok and entropy_ok and final_adx_ok
+
+// ═══════════════════════════════════════════════════════════════════════════════
+// 🛡️ RISK MANAGEMENT
+// ═══════════════════════════════════════════════════════════════════════════════
+
+if long_signal and strategy.position_size == 0
+    sl = close - atr * sl_mult
+    tp = close + atr * tp_mult
+    strategy.entry("Long", strategy.long)
+    strategy.exit("Exit Long", "Long", stop=sl, limit=tp)
+
+if short_signal and strategy.position_size == 0
+    sl = close + atr * sl_mult
+    tp = close - atr * tp_mult
+    strategy.entry("Short", strategy.short)
+    strategy.exit("Exit Short", "Short", stop=sl, limit=tp)
+
+// ═══════════════════════════════════════════════════════════════════════════════
+// 📊 VISUALIZATION
+// ═══════════════════════════════════════════════════════════════════════════════
+
+if barstate.islast
+    var table dash = table.new(position.top_right, 2, 7, bgcolor=color.new(color.black, 20))
+    table.cell(dash, 0, 0, "⚛️ QUANTUM Z-SCORE v11", text_color=color.white)
+    
+    table.cell(dash, 0, 1, "Prediction", text_color=color.white)
+    pred_text = prediction > 0 ? "BULLISH" : "BEARISH"
+    pred_col = prediction > 0 ? color.lime : color.red
+    table.cell(dash, 1, 1, pred_text, text_color=pred_col)
+    
+    table.cell(dash, 0, 2, "Confidence", text_color=color.white)
+    conf_col = confidence >= conf_threshold ? color.lime : color.yellow
+    table.cell(dash, 1, 2, str.tostring(confidence, "#.1") + "%", text_color=conf_col)
+    
+    table.cell(dash, 0, 3, "Z-Score (RSI)", text_color=color.white)
+    z_col = math.abs(f1) > 2 ? color.orange : color.gray
+    table.cell(dash, 1, 3, str.tostring(f1, "#.2"), text_color=z_col)
+    
+    table.cell(dash, 0, 4, "ADX Filter", text_color=color.white)
+    adx_text = final_adx_ok ? "PASS" : "WAIT"
+    adx_col = final_adx_ok ? color.lime : color.red
+    table.cell(dash, 1, 4, adx_text, text_color=adx_col)
+    
+    wr = strategy.wintrades / strategy.closedtrades * 100
+    table.cell(dash, 0, 5, "Win Rate", text_color=color.white)
+    table.cell(dash, 1, 5, str.tostring(wr, "#.1") + "%", text_color=wr > 50 ? color.lime : color.red)
+
+plotshape(long_signal, "QZ Buy", shape.triangleup, location.belowbar, color.lime, size=size.small, text="QZ11")
+plotshape(short_signal, "QZ Sell", shape.triangledown, location.abovebar, color.red, size=size.small, text="QZ11")

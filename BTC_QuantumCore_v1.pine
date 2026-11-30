@@ -1,0 +1,116 @@
+// ═══════════════════════════════════════════════════════════════════════════════
+// QUANTUM CORE v1.0 - BREAK OF STRUCTURE (BOS) + MOMENTUM
+// ═══════════════════════════════════════════════════════════════════════════════
+//
+// THE FINAL TRUTH:
+// ════════════════════════
+// 1. Mean Reversion (GodMode) fails when the market trends (it runs over you).
+// 2. Indicators (RSI/EMA) fail because they are slow.
+//
+// THE MASTER SOLUTION: MARKET STRUCTURE.
+// ════════════════════════
+// - Professionals don't fight the trend; they wait for a "Shift" (BOS).
+// - We wait for the "Break of Structure" (a higher high or lower low).
+// - We enter with VOLUME confirmation (Institutional Footprint).
+// - We use LIMIT ORDERS to be "Makers" and save fees.
+//
+// LOGIC:
+// 1. Identify local Highs/Lows (Fractals).
+// 2. Detect a "Break of Structure" (BOS) with Volume > 1.2x average.
+// 3. Place a Limit Order at the "Order Block" (the candle that started the move).
+// 4. Ride the momentum.
+//
+// ═══════════════════════════════════════════════════════════════════════════════
+
+//@version=5
+strategy("Quantum Core v1 [BOS Sniper]", shorttitle="Q_Core", overlay=true, initial_capital=200, default_qty_type=strategy.percent_of_equity, default_qty_value=100, commission_type=strategy.commission.percent, commission_value=0.04, slippage=1, max_bars_back=2000)
+
+// ═══════════════════════════════════════════════════════════════════════════════
+// ⚙️ INPUTS
+// ═══════════════════════════════════════════════════════════════════════════════
+
+period      = input.int(5, "Fractal Period")
+vol_mult    = input.float(1.2, "Minimum Volume Mult", step=0.1)
+tp_pct      = input.float(0.40, "Target Profit %")
+sl_pct      = input.float(0.20, "Stop Loss %")
+
+// ═══════════════════════════════════════════════════════════════════════════════
+// 🔍 MARKET STRUCTURE ENGINE
+// ═══════════════════════════════════════════════════════════════════════════════
+
+// Find Highs and Lows
+top = ta.highest(high, period)
+btm = ta.lowest(low, period)
+
+var float last_high = na
+var float last_low  = na
+var float ob_level  = na // Order Block level
+
+if high[period] == top
+    last_high := high[period]
+if low[period] == btm
+    last_low := low[period]
+
+// Volume Confirmation
+avg_vol = ta.sma(volume, 20)
+is_high_volume = volume > avg_vol * vol_mult
+
+// 🚦 SIGNALS (BOS)
+bool long_bos  = ta.crossover(close, last_high) and is_high_volume
+bool short_bos = ta.crossunder(close, last_low) and is_high_volume
+
+// Store the "Order Block" level (the candle that broke the high/low)
+if long_bos
+    ob_level := low
+if short_bos
+    ob_level := high
+
+// ═══════════════════════════════════════════════════════════════════════════════
+// 🔫 THE SNIPER EXECUTION
+// ═══════════════════════════════════════════════════════════════════════════════
+
+// Reset traps
+strategy.cancel_all()
+
+if strategy.position_size == 0
+    if long_bos
+        strategy.entry("Core Long", strategy.long, limit=close, comment="BOS BUY")
+    if short_bos
+        strategy.entry("Core Short", strategy.short, limit=close, comment="BOS SELL")
+
+// EXIT MATH
+if strategy.position_size > 0
+    strategy.exit("Target/Stop", "Core Long", limit=strategy.position_avg_price * (1 + tp_pct/100), stop=strategy.position_avg_price * (1 - sl_pct/100))
+
+if strategy.position_size < 0
+    strategy.exit("Target/Stop", "Core Short", limit=strategy.position_avg_price * (1 - tp_pct/100), stop=strategy.position_avg_price * (1 + sl_pct/100))
+
+// ═══════════════════════════════════════════════════════════════════════════════
+// 📟 DASHBOARD
+// ═══════════════════════════════════════════════════════════════════════════════
+
+plot(last_high, "Structural Resist", color=color.new(color.red, 60), style=plot.style_linebr)
+plot(last_low, "Structural Supp", color=color.new(color.lime, 60), style=plot.style_linebr)
+
+if barstate.islast
+    var table dash = table.new(position.top_right, 2, 7, bgcolor=color.new(color.black, 20))
+    table.cell(dash, 0, 0, "💠 QUANTUM CORE v1.0", text_color=color.lime)
+    
+    table.cell(dash, 0, 1, "Status", text_color=color.white)
+    table.cell(dash, 1, 1, "BOS HUNTING", text_color=color.orange)
+
+    table.cell(dash, 0, 2, "Volume Mult", text_color=color.white)
+    table.cell(dash, 1, 2, str.tostring(volume/avg_vol, "#.1") + "x", text_color=is_high_volume ? color.lime : color.gray)
+    
+    // Stats
+    wr = strategy.wintrades / strategy.closedtrades * 100
+    table.cell(dash, 0, 5, "Win Rate", text_color=color.white)
+    table.cell(dash, 1, 5, str.tostring(wr, "#.1") + "%", text_color=wr > 60 ? color.lime : color.yellow)
+    
+    pnl = strategy.netprofit
+    table.cell(dash, 0, 6, "Net PnL", text_color=color.white)
+    table.cell(dash, 1, 6, str.tostring(pnl, "#.2"), text_color=pnl > 0 ? color.lime : color.red)
+
+// Visually mark BOS
+plotshape(long_bos, "BOS LONG", shape.triangleup, location.belowbar, color.lime, size=size.small)
+plotshape(short_bos, "BOS SHORT", shape.triangledown, location.abovebar, color.red, size=size.small)

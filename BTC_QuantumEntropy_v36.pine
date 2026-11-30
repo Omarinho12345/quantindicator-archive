@@ -1,0 +1,251 @@
+// ═══════════════════════════════════════════════════════════════════════════════
+// QUANTUM ENTROPY v36.0 - THE PROFESSIONAL SCALPER
+// ═══════════════════════════════════════════════════════════════════════════════
+//
+// OBJECTIVE: USE THE WINNING v34 ENGINE WITH CRAZY LEVERAGE SAFELY.
+//
+// THE PROBLEM WITH v32-v35:
+// - I kept BREAKING the v34 logic by changing stops, filters, etc.
+// - v34 WORKS. Don't touch the engine.
+//
+// THE REAL SOLUTION:
+// - Keep the v34 ENGINE 100% INTACT.
+// - Change HOW MUCH WE BET, not how we trade.
+//
+// FRACTIONAL POSITION SIZING (The Pro Technique):
+// - Calculate Stop Loss Distance in %.
+// - Calculate Position Size so that if SL is hit, we lose a FIXED % of Equity.
+// - Result: The EFFECTIVE LEVERAGE adapts to volatility automatically.
+//   - Low Volatility = High Leverage (Safe).
+//   - High Volatility = Low Leverage (Survival).
+//
+// SCALPING ADJUSTMENTS:
+// - TP = 1.0 ATR (Take profits fast).
+// - SL = 1.5 ATR (Tighter than v34's 3.0, but not suicidal 0.2%).
+//
+// ═══════════════════════════════════════════════════════════════════════════════
+
+//@version=5
+strategy("Quantum Entropy v36 [Pro Scalper]", shorttitle="QE36", overlay=true, pyramiding=0, initial_capital=200, default_qty_type=strategy.cash, default_qty_value=100, commission_type=strategy.commission.percent, commission_value=0.04, slippage=1, max_bars_back=2000)
+
+// ═══════════════════════════════════════════════════════════════════════════════
+// ⚙️ INPUTS
+// ═══════════════════════════════════════════════════════════════════════════════
+
+// 1. ML SETTINGS (v34 EXACT)
+g1 = "══ ML CORE (v34) ══"
+neighbors_count = input.int(8, "Neighbor Count (k)", group=g1)
+max_bars = input.int(2000, "Training History", group=g1)
+conf_threshold = input.int(75, "Confidence Threshold %", group=g1) 
+z_lookback = input.int(100, "Z-Score Lookback", group=g1)
+smooth_len = input.int(3, "Feature Smoothing", group=g1)
+
+// 2. FILTERS (v34 EXACT)
+g2 = "══ FILTERS (v34) ══"
+adx_threshold = input.int(20, "ADX Threshold", group=g2)
+use_entropy = input.bool(true, "Use Entropy Filter", group=g2)
+entropy_len = input.int(24, "Entropy Lookback", group=g2)
+entropy_threshold = input.float(80.0, "Max Entropy", group=g2)
+
+// 3. SCALPING RISK MANAGEMENT
+g3 = "══ PRO SCALPING ══"
+risk_pct = input.float(10.0, "Risk % per Trade", step=1.0, group=g3) // 10% of equity at risk per trade
+sl_atr_mult = input.float(1.5, "Stop Loss (ATR)", step=0.1, group=g3) // Tighter for scalping
+tp_atr_mult = input.float(1.0, "Take Profit (ATR)", step=0.1, group=g3) // Fast exits
+
+// ═══════════════════════════════════════════════════════════════════════════════
+// 📐 FEATURE ENGINEERING (v34 EXACT)
+// ═══════════════════════════════════════════════════════════════════════════════
+
+get_z_score(src, len) =>
+    avg = ta.sma(src, len)
+    std = ta.stdev(src, len)
+    std != 0 ? (src - avg) / std : 0
+
+rsi = ta.rsi(close, 14)
+z_rsi = get_z_score(rsi, z_lookback)
+f1 = ta.sma(z_rsi, smooth_len)
+
+slope = close - close[1]
+z_slope = get_z_score(slope, z_lookback)
+f2 = ta.sma(z_slope, smooth_len)
+
+atr = ta.atr(14)
+z_atr = get_z_score(atr, z_lookback)
+f3 = ta.sma(z_atr, smooth_len)
+
+// ═══════════════════════════════════════════════════════════════════════════════
+// 🎲 SHANNON ENTROPY (v34 EXACT)
+// ═══════════════════════════════════════════════════════════════════════════════
+
+log_ret = math.log(close / close[1])
+log_ret := na(log_ret) ? 0.0 : log_ret
+
+var int[] bins = array.new_int(20, 0)
+array.fill(bins, 0)
+
+std_ret = ta.stdev(log_ret, entropy_len)
+mean_ret = ta.sma(log_ret, entropy_len)
+
+entropy = 0.0
+if bar_index > entropy_len + 10
+    for i = 0 to entropy_len - 1
+        val = nz(log_ret[i])
+        z = std_ret != 0 ? (val - mean_ret) / std_ret : 0
+        bin_idx = int(math.max(0, math.min(19, math.round(nz(z) * 3.33 + 9.5))))
+        array.set(bins, bin_idx, array.get(bins, bin_idx) + 1)
+
+    for i = 0 to 19
+        count = array.get(bins, i)
+        if count > 0
+            p = count / entropy_len
+            entropy += -p * (math.log(p) / math.log(2))
+
+max_entropy = 4.3219
+norm_entropy = (entropy / max_entropy) * 100
+entropy_ok = use_entropy ? (norm_entropy < entropy_threshold) : true
+
+// ═══════════════════════════════════════════════════════════════════════════════
+// 🛡️ ADX FILTER (v34 EXACT)
+// ═══════════════════════════════════════════════════════════════════════════════
+
+[diplus, diminus, adx] = ta.dmi(14, 14)
+adx_ok = adx > adx_threshold
+
+// ═══════════════════════════════════════════════════════════════════════════════
+// 🤖 k-NN MACHINE LEARNING (v34 EXACT)
+// ═══════════════════════════════════════════════════════════════════════════════
+
+get_dist(i) =>
+    d = 0.0
+    d += math.log(1 + math.abs(f1 - f1[i]))
+    d += math.log(1 + math.abs(f2 - f2[i]))
+    d += math.log(1 + math.abs(f3 - f3[i]))
+    d
+
+get_weight(dist) =>
+    w = 1.0 - (math.pow(dist, 2) / (math.pow(dist, 2) + 1.0))
+    math.max(0, w)
+
+var float prediction = 0.0
+var float confidence = 0.0
+
+if barstate.isconfirmed
+    var float[] distances = array.new_float(0)
+    var int[] indices = array.new_int(0)
+    array.clear(distances)
+    array.clear(indices)
+    
+    for i = 1 to math.min(bar_index, max_bars)
+        dist = get_dist(i)
+        if array.size(distances) < neighbors_count
+            array.push(distances, dist)
+            array.push(indices, i)
+        else
+            max_dist = array.max(distances)
+            if dist < max_dist
+                idx = array.indexof(distances, max_dist)
+                array.set(distances, idx, dist)
+                array.set(indices, idx, i)
+    
+    bullish_weight = 0.0
+    bearish_weight = 0.0
+    total_weight = 0.0
+    
+    for i = 0 to array.size(indices) - 1
+        idx = array.get(indices, i)
+        dist = array.get(distances, i)
+        weight = get_weight(dist)
+        
+        if idx > 4
+            p_start = close[idx]
+            p_end = close[idx - 4]
+            if p_end > p_start
+                bullish_weight += weight
+            else
+                bearish_weight += weight
+            total_weight += weight
+            
+    if total_weight > 0
+        bull_prob = bullish_weight / total_weight
+        bear_prob = bearish_weight / total_weight
+        prediction := bull_prob > bear_prob ? 1.0 : -1.0
+        confidence := math.max(bull_prob, bear_prob) * 100
+    else
+        confidence := 0.0
+
+// ═══════════════════════════════════════════════════════════════════════════════
+// 🚦 SIGNAL GENERATION (v34 EXACT)
+// ═══════════════════════════════════════════════════════════════════════════════
+
+ml_bull = prediction > 0 and confidence >= conf_threshold
+ml_bear = prediction < 0 and confidence >= conf_threshold
+
+long_signal = ml_bull and adx_ok and entropy_ok
+short_signal = ml_bear and adx_ok and entropy_ok
+
+// ═══════════════════════════════════════════════════════════════════════════════
+// 💰 FRACTIONAL POSITION SIZING (THE PRO TECHNIQUE)
+// ═══════════════════════════════════════════════════════════════════════════════
+
+// 1. Calculate SL Distance in $ terms
+sl_distance = atr * sl_atr_mult
+
+// 2. Calculate Position Size
+// Formula: Position Size (in units) = (Equity * Risk%) / SL Distance (in $)
+equity = strategy.equity
+risk_amount = equity * (risk_pct / 100) // e.g., $20 if equity is $200 and risk is 10%
+position_size_units = risk_amount / sl_distance // How many "coins" to buy
+
+// 3. Calculate in Cash for strategy.entry
+position_size_cash = position_size_units * close
+
+// ═══════════════════════════════════════════════════════════════════════════════
+// 🔫 EXECUTION (PRO SCALPING)
+// ═══════════════════════════════════════════════════════════════════════════════
+
+if long_signal and strategy.position_size == 0
+    strategy.entry("Long", strategy.long, qty=position_size_units)
+    sl_price = close - sl_distance
+    tp_price = close + (atr * tp_atr_mult)
+    strategy.exit("Exit Long", "Long", stop=sl_price, limit=tp_price)
+
+if short_signal and strategy.position_size == 0
+    strategy.entry("Short", strategy.short, qty=position_size_units)
+    sl_price = close + sl_distance
+    tp_price = close - (atr * tp_atr_mult)
+    strategy.exit("Exit Short", "Short", stop=sl_price, limit=tp_price)
+
+// ═══════════════════════════════════════════════════════════════════════════════
+// 📊 DASHBOARD
+// ═══════════════════════════════════════════════════════════════════════════════
+
+if barstate.islast
+    var table dash = table.new(position.top_right, 2, 8, bgcolor=color.new(color.black, 20))
+    table.cell(dash, 0, 0, "💎 QE36 PRO SCALPER", text_color=color.lime)
+    
+    table.cell(dash, 0, 1, "Prediction", text_color=color.white)
+    pred_text = prediction > 0 ? "BULLISH" : "BEARISH"
+    pred_col = prediction > 0 ? color.lime : color.red
+    table.cell(dash, 1, 1, pred_text, text_color=pred_col)
+    
+    table.cell(dash, 0, 2, "Confidence", text_color=color.white)
+    table.cell(dash, 1, 2, str.tostring(confidence, "#.1") + "%", text_color=confidence >= conf_threshold ? color.lime : color.yellow)
+    
+    table.cell(dash, 0, 3, "Entropy", text_color=color.white)
+    table.cell(dash, 1, 3, entropy_ok ? "ORDERED" : "CHAOTIC", text_color=entropy_ok ? color.lime : color.red)
+    
+    // Show Effective Leverage
+    eff_leverage = position_size_cash / equity
+    table.cell(dash, 0, 4, "Eff. Leverage", text_color=color.white)
+    table.cell(dash, 1, 4, str.tostring(eff_leverage, "#.0") + "x", text_color=eff_leverage < 50 ? color.lime : color.orange)
+
+    wr = strategy.wintrades / strategy.closedtrades * 100
+    table.cell(dash, 0, 5, "Win Rate", text_color=color.white)
+    table.cell(dash, 1, 5, str.tostring(wr, "#.1") + "%", text_color=wr > 50 ? color.lime : color.red)
+
+    table.cell(dash, 0, 6, "Net PnL", text_color=color.white)
+    table.cell(dash, 1, 6, str.tostring(strategy.netprofit, "#.2"), text_color=strategy.netprofit > 0 ? color.lime : color.red)
+
+plotshape(long_signal, "QE Buy", shape.triangleup, location.belowbar, color.lime, size=size.small)
+plotshape(short_signal, "QE Sell", shape.triangledown, location.abovebar, color.red, size=size.small)

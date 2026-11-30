@@ -1,0 +1,94 @@
+// ═══════════════════════════════════════════════════════════════════════════════
+// QUANTUM HIGHWIN v2.0 - BALANCED WIN RATE + FREQUENCY
+// ═══════════════════════════════════════════════════════════════════════════════
+//
+// v1 ISSUE: RSI < 20 was too rare on 5m (only 1 trade).
+//
+// v2 FIX:
+// - Loosen RSI thresholds (25/75 instead of 20/80)
+// - Add Bollinger Band confirmation for extreme conditions
+// - Keep quick TP for high win probability
+//
+// ═══════════════════════════════════════════════════════════════════════════════
+
+//@version=5
+strategy("Quantum HighWin v2 [Balanced]", shorttitle="Q_HW2", overlay=true, initial_capital=200, default_qty_type=strategy.percent_of_equity, default_qty_value=100, commission_type=strategy.commission.percent, commission_value=0.04, slippage=1, max_bars_back=1000)
+
+// ═══════════════════════════════════════════════════════════════════════════════
+// ⚙️ INPUTS
+// ═══════════════════════════════════════════════════════════════════════════════
+
+rsi_len     = input.int(7, "RSI Length")
+rsi_ob      = input.int(75, "Overbought")
+rsi_os      = input.int(25, "Oversold")
+bb_len      = input.int(20, "BB Length")
+bb_mult     = input.float(2.0, "BB Multiplier")
+
+// HIGH WIN RATE TP/SL
+tp_pct      = input.float(0.25, "Quick TP %")
+sl_pct      = input.float(0.40, "Wide SL %")
+
+// ═══════════════════════════════════════════════════════════════════════════════
+// 📊 INDICATORS
+// ═══════════════════════════════════════════════════════════════════════════════
+
+rsi = ta.rsi(close, rsi_len)
+[bb_mid, bb_upper, bb_lower] = ta.bb(close, bb_len, bb_mult)
+
+// ═══════════════════════════════════════════════════════════════════════════════
+// 🎯 SIGNALS - DOUBLE CONFIRMATION
+// ═══════════════════════════════════════════════════════════════════════════════
+
+// BUY: RSI oversold + Price at/below lower BB + Green candle (double confirmation)
+oversold = rsi < rsi_os
+at_lower_bb = close <= bb_lower * 1.001  // Within 0.1% of lower band
+buy_signal = oversold and at_lower_bb and close > open
+
+// SELL: RSI overbought + Price at/above upper BB + Red candle
+overbought = rsi > rsi_ob
+at_upper_bb = close >= bb_upper * 0.999
+sell_signal = overbought and at_upper_bb and close < open
+
+// ═══════════════════════════════════════════════════════════════════════════════
+// 🔫 EXECUTION
+// ═══════════════════════════════════════════════════════════════════════════════
+
+if buy_signal and strategy.position_size == 0
+    strategy.entry("HW2 Long", strategy.long)
+    strategy.exit("TP/SL", "HW2 Long", limit=close*(1+tp_pct/100), stop=close*(1-sl_pct/100))
+
+if sell_signal and strategy.position_size == 0
+    strategy.entry("HW2 Short", strategy.short)
+    strategy.exit("TP/SL", "HW2 Short", limit=close*(1-tp_pct/100), stop=close*(1+sl_pct/100))
+
+// ═══════════════════════════════════════════════════════════════════════════════
+// 📟 DASHBOARD
+// ═══════════════════════════════════════════════════════════════════════════════
+
+plot(bb_upper, "BB Upper", color=color.red)
+plot(bb_lower, "BB Lower", color=color.lime)
+plot(bb_mid, "BB Mid", color=color.gray)
+
+if barstate.islast
+    var table dash = table.new(position.top_right, 2, 6, bgcolor=color.new(color.black, 20))
+    table.cell(dash, 0, 0, "🎯 HIGHWIN v2", text_color=color.lime)
+
+    table.cell(dash, 0, 1, "RSI", text_color=color.white)
+    r_col = rsi < rsi_os ? color.lime : (rsi > rsi_ob ? color.red : color.gray)
+    table.cell(dash, 1, 1, str.tostring(rsi, "#.0"), text_color=r_col)
+
+    table.cell(dash, 0, 2, "BB Position", text_color=color.white)
+    bb_txt = at_lower_bb ? "AT LOWER" : (at_upper_bb ? "AT UPPER" : "MIDDLE")
+    bb_col = at_lower_bb ? color.lime : (at_upper_bb ? color.red : color.gray)
+    table.cell(dash, 1, 2, bb_txt, text_color=bb_col)
+    
+    wr = strategy.wintrades / strategy.closedtrades * 100
+    table.cell(dash, 0, 4, "Win Rate", text_color=color.white)
+    table.cell(dash, 1, 4, str.tostring(wr, "#.1") + "%", text_color=wr >= 60 ? color.lime : color.yellow)
+    
+    table.cell(dash, 0, 5, "Net PnL", text_color=color.white)
+    pnl = strategy.netprofit
+    table.cell(dash, 1, 5, str.tostring(pnl, "#.2"), text_color=pnl > 0 ? color.lime : color.red)
+
+plotshape(buy_signal, "Buy", shape.triangleup, location.belowbar, color.lime, size=size.normal)
+plotshape(sell_signal, "Sell", shape.triangledown, location.abovebar, color.red, size=size.normal)

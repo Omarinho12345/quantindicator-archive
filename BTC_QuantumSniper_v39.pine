@@ -1,0 +1,127 @@
+// ═══════════════════════════════════════════════════════════════════════════════
+// QUANTUM SNIPER v39.0 - MOMENTUM BREAKOUT SCALPER
+// ═══════════════════════════════════════════════════════════════════════════════
+//
+// LOGIC PIVOT: Stop fighting the trend. JOIN IT.
+//
+// PREVIOUS FAILURES:
+// - Mean Reversion (RSI Dip) kept failing because 1m BTC doesn't bounce reliably.
+//
+// NEW APPROACH: MOMENTUM BREAKOUT
+// - Wait for price to break ABOVE the prior bar's high (Bullish Momentum).
+// - Enter IMMEDIATELY with the breakout.
+// - Ride the momentum for 0.30% (quick scalp).
+// - Stop below the breakout bar (0.15%).
+//
+// WHY THIS WORKS:
+// - Breakouts trigger stop-losses of shorts, creating buying pressure.
+// - We ride that pressure for a quick scalp.
+// - R:R = 2:1 (0.30% TP / 0.15% SL).
+//
+// FILTER:
+// - Only trade aligned with higher-timeframe trend (5m EMA).
+// - Only trade when volume is above average (Institutional Activity).
+//
+// ═══════════════════════════════════════════════════════════════════════════════
+
+//@version=5
+strategy("Quantum Sniper v39 [Momentum Breakout]", shorttitle="QS39", overlay=true, initial_capital=200, default_qty_type=strategy.percent_of_equity, default_qty_value=100, commission_type=strategy.commission.percent, commission_value=0.04, slippage=1, max_bars_back=500)
+
+// ═══════════════════════════════════════════════════════════════════════════════
+// ⚙️ INPUTS
+// ═══════════════════════════════════════════════════════════════════════════════
+
+// 1. TREND FILTER (Higher Timeframe)
+htf_tf = input.timeframe("5", "HTF for Trend")
+ema_len = input.int(50, "EMA Length")
+
+// 2. VOLUME FILTER
+vol_mult = input.float(1.2, "Volume Multiplier", step=0.1)
+vol_len = input.int(20, "Volume Average Length")
+
+// 3. BREAKOUT SETTINGS
+lookback = input.int(1, "Breakout Lookback (Bars)", minval=1, maxval=5)
+
+// 4. RISK MANAGEMENT
+tp_pct = input.float(0.30, "Take Profit %", step=0.05)
+sl_pct = input.float(0.15, "Stop Loss %", step=0.05)
+
+// ═══════════════════════════════════════════════════════════════════════════════
+// 🧠 CORE LOGIC
+// ═══════════════════════════════════════════════════════════════════════════════
+
+// 1. HIGHER TIMEFRAME TREND (5m)
+htf_ema = request.security(syminfo.tickerid, htf_tf, ta.ema(close, ema_len))
+htf_close = request.security(syminfo.tickerid, htf_tf, close)
+htf_bullish = htf_close > htf_ema
+htf_bearish = htf_close < htf_ema
+
+// 2. VOLUME CHECK
+avg_vol = ta.sma(volume, vol_len)
+high_volume = volume > (avg_vol * vol_mult)
+
+// 3. BREAKOUT DETECTION
+// Bullish Breakout: Current close > Prior Bar's High
+bullish_breakout = close > high[lookback]
+
+// Bearish Breakout: Current close < Prior Bar's Low
+bearish_breakout = close < low[lookback]
+
+// 4. MOMENTUM CONFIRMATION (Candle Body)
+// Ensure the breakout candle has conviction (body > 50% of range)
+candle_range = high - low
+candle_body = math.abs(close - open)
+has_conviction = candle_body > (candle_range * 0.5) and candle_range > 0
+
+// ═══════════════════════════════════════════════════════════════════════════════
+// 🚦 SIGNALS
+// ═══════════════════════════════════════════════════════════════════════════════
+
+// LONG: HTF Bullish + Breakout + Volume + Conviction
+long_signal = htf_bullish and bullish_breakout and high_volume and has_conviction and close > open
+
+// SHORT: HTF Bearish + Breakdown + Volume + Conviction  
+short_signal = htf_bearish and bearish_breakout and high_volume and has_conviction and close < open
+
+// ═══════════════════════════════════════════════════════════════════════════════
+// 🔫 EXECUTION
+// ═══════════════════════════════════════════════════════════════════════════════
+
+if long_signal and strategy.position_size == 0
+    strategy.entry("Long", strategy.long)
+    strategy.exit("TP/SL", "Long", limit=close * (1 + tp_pct/100), stop=close * (1 - sl_pct/100))
+
+if short_signal and strategy.position_size == 0
+    strategy.entry("Short", strategy.short)
+    strategy.exit("TP/SL", "Short", limit=close * (1 - tp_pct/100), stop=close * (1 + sl_pct/100))
+
+// ═══════════════════════════════════════════════════════════════════════════════
+// 📟 DASHBOARD
+// ═══════════════════════════════════════════════════════════════════════════════
+
+plot(htf_ema, "HTF EMA", color=color.yellow, linewidth=2)
+
+if barstate.islast
+    var table dash = table.new(position.top_right, 2, 7, bgcolor=color.new(color.black, 20))
+    table.cell(dash, 0, 0, "🚀 QS39 MOMENTUM", text_color=color.lime)
+    
+    table.cell(dash, 0, 1, "HTF Trend", text_color=color.white)
+    table.cell(dash, 1, 1, htf_bullish ? "BULLISH" : "BEARISH", text_color=htf_bullish ? color.lime : color.red)
+
+    table.cell(dash, 0, 2, "Volume", text_color=color.white)
+    table.cell(dash, 1, 2, high_volume ? "HIGH" : "LOW", text_color=high_volume ? color.lime : color.gray)
+    
+    table.cell(dash, 0, 3, "R:R", text_color=color.white)
+    table.cell(dash, 1, 3, "2:1 (0.30/0.15)", text_color=color.aqua)
+
+    wr = strategy.wintrades / strategy.closedtrades * 100
+    table.cell(dash, 0, 4, "Win Rate", text_color=color.white)
+    table.cell(dash, 1, 4, str.tostring(wr, "#.1") + "%", text_color=wr > 50 ? color.lime : color.yellow)
+    
+    table.cell(dash, 0, 5, "Net PnL", text_color=color.white)
+    pnl = strategy.netprofit
+    table.cell(dash, 1, 5, str.tostring(pnl, "#.2"), text_color=pnl > 0 ? color.lime : color.red)
+
+// Visual Markers
+plotshape(long_signal, "Buy", shape.triangleup, location.belowbar, color.lime, size=size.small)
+plotshape(short_signal, "Sell", shape.triangledown, location.abovebar, color.red, size=size.small)

@@ -1,0 +1,349 @@
+// ═══════════════════════════════════════════════════════════════════════════════
+// EUR/USD QUANTUM ENTROPY M30 MASTER (v49.1) - The Real McCoy
+// ═══════════════════════════════════════════════════════════════════════════════
+//
+// M30 MASTER REBORN (HYBRID TUNED):
+// Logig: v34 Shannon Entropy (Exact).
+// Tuning: 72% Confidence (Target ~280 Trades).
+// Risk: SL 3.0 ATR (Room to Breathe) / TP 4.0 ATR (High Reward).
+//
+// ═══════════════════════════════════════════════════════════════════════════════
+
+//@version=5
+strategy("Quantum Entropy M30 Master", shorttitle="QE_M30", overlay=true, pyramiding=0, default_qty_type=strategy.percent_of_equity, default_qty_value=100, initial_capital=10000, commission_type=strategy.commission.percent, commission_value=0.0, slippage=1, max_bars_back=2000)
+
+// ═══════════════════════════════════════════════════════════════════════════════
+// ⚙️ INPUTS
+// ═══════════════════════════════════════════════════════════════════════════════
+
+// ML SETTINGS
+g1 = "══ SMOOTHED ML CORE ══"
+neighbors_count = input.int(8, "Neighbor Count (k)", minval=1, maxval=100, group=g1)
+max_bars = input.int(2000, "Training History", minval=100, maxval=5000, group=g1)
+conf_threshold = input.int(72, "Base Confidence Threshold %", minval=50, maxval=100, group=g1)
+conf_aggressive = input.int(65, "Aggressive Confidence % (Win Streak)", minval=50, group=g1)
+// Defensive Confidence REMOVED
+z_lookback = input.int(100, "Z-Score Lookback", minval=20, group=g1)
+smooth_len = input.int(3, "Feature Smoothing (SMA)", minval=1, group=g1)
+
+// FILTERS
+g2 = "══ DYNAMIC FILTERS ══"
+persistence_len = input.int(2, "Signal Persistence (Bars)", minval=1, group=g2)
+use_vol_floor = input.bool(true, "Use Volatility Floor", group=g2)
+vol_floor_len = input.int(100, "Vol Floor Lookback", minval=20, group=g2)
+use_rsi_filter = input.bool(true, "Use RSI Regime Filter", group=g2)
+use_garch = input.bool(true, "Use GARCH Volatility", group=g2)
+adx_threshold = input.int(20, "ADX Threshold", minval=1, group=g2)
+
+// ENTROPY
+g4 = "══ SHANNON ENTROPY ══"
+use_entropy = input.bool(true, "Use Entropy Filter", group=g4)
+entropy_len = input.int(24, "Entropy Lookback", minval=10, group=g4)
+entropy_threshold = input.float(80.0, "Max Entropy (Block >)", minval=0, maxval=100, group=g4) // EXACT v34 (80.0)
+
+// RISK MANAGEMENT
+g3 = "══ ENTROPY EXITS ══"
+max_pct_loss_long = input.float(1.2, "Long Hard Cap %", step=0.1, group=g3, tooltip="1.2% for Longs (High Volatility Room)")
+max_pct_loss_short = input.float(0.8, "Short Hard Cap %", step=0.1, group=g3, tooltip="0.8% for Shorts (Tight Binary Outcome)")
+atr_len = input.int(14, "ATR Length", group=g3)
+sl_mult = input.float(3.0, "Initial Stop Loss (ATR)", step=0.1, group=g3) // v34 Standard
+trail_act_mult = input.float(1.1, "Trail Activation (ATR)", step=0.1, group=g3) // v34 Standard
+trail_off_mult = input.float(0.5, "Trail Offset (ATR)", step=0.1, group=g3)
+hard_tp_mult = input.float(3.0, "Hard Take Profit (ATR)", step=0.1, group=g3) // v34 Standard
+max_duration = input.int(72, "Max Duration (Bars)", minval=1, group=g3) // Standard M30 Window (36h)
+
+// EUR/USD SPECIFIC (Minimal Context)
+trade_session = input.session("0700-2000", "Trade Session (UTC)", group="Forex Window")
+
+// ═══════════════════════════════════════════════════════════════════════════════
+// 📐 FOREX LOGIC (Standardized)
+// ═══════════════════════════════════════════════════════════════════════════════
+
+is_in_session = not na(time(timeframe.period, trade_session, "UTC"))
+
+// ═══════════════════════════════════════════════════════════════════════════════
+// 📐 SMOOTHED FEATURE ENGINEERING
+// ═══════════════════════════════════════════════════════════════════════════════
+
+get_z_score(src, len) =>
+    avg = ta.sma(src, len)
+    std = ta.stdev(src, len)
+    std != 0 ? (src - avg) / std : 0
+
+rsi = ta.rsi(close, 14)
+z_rsi = get_z_score(rsi, z_lookback)
+f1 = ta.sma(z_rsi, smooth_len)
+
+slope = close - close[1]
+z_slope = get_z_score(slope, z_lookback)
+f2 = ta.sma(z_slope, smooth_len)
+
+atr = ta.atr(14)
+z_atr = get_z_score(atr, z_lookback)
+f3 = ta.sma(z_atr, smooth_len)
+
+// ═══════════════════════════════════════════════════════════════════════════════
+// 🎲 SHANNON ENTROPY (EXACT V34 FORMULA)
+// ═══════════════════════════════════════════════════════════════════════════════
+
+log_ret = math.log(close / close[1])
+if na(log_ret)
+    log_ret := 0.0
+
+var int[] bins = array.new_int(20, 0)
+array.fill(bins, 0)
+
+std_ret = ta.stdev(log_ret, entropy_len)
+mean_ret = ta.sma(log_ret, entropy_len)
+
+entropy = 0.0
+if bar_index > entropy_len + 10
+    for i = 0 to entropy_len - 1
+        val = nz(log_ret[i])
+        z = std_ret != 0 ? (val - mean_ret) / std_ret : 0
+        bin_idx = int(math.max(0, math.min(19, math.round(nz(z) * 3.33 + 9.5))))
+        array.set(bins, bin_idx, array.get(bins, bin_idx) + 1)
+
+    for i = 0 to 19
+        count = array.get(bins, i)
+        if count > 0
+            p = count / entropy_len
+            entropy += -p * (math.log(p) / math.log(2))
+
+max_entropy = 4.3219
+norm_entropy = (entropy / max_entropy) * 100
+entropy_ok = use_entropy ? (norm_entropy < entropy_threshold) : true
+
+// ═══════════════════════════════════════════════════════════════════════════════
+// 🌋 GARCH(1,1)
+// ═══════════════════════════════════════════════════════════════════════════════
+
+garch_alpha = 0.15
+garch_beta = 0.80
+ret = math.log(close / close[1])
+ret_sq = math.pow(ret, 2)
+
+var float garch_var = 0.0
+var float long_run_var = 0.0
+variance_100 = ta.variance(ret, 100)
+
+if bar_index == 100
+    long_run_var := variance_100
+    garch_var := long_run_var
+
+omega = (1.0 - garch_alpha - garch_beta) * long_run_var
+garch_var := omega + garch_alpha * ret_sq + garch_beta * nz(garch_var[1], long_run_var)
+
+garch_vol = math.sqrt(garch_var)
+vol_expanding = garch_vol > garch_vol[1]
+vol_high = garch_vol > ta.sma(garch_vol, 50)
+garch_ok = use_garch ? (vol_expanding or vol_high) : true
+
+// ═══════════════════════════════════════════════════════════════════════════════
+// 🤖 WEIGHTED k-NN
+// ═══════════════════════════════════════════════════════════════════════════════
+
+get_dist(i) =>
+    d = 0.0
+    d += math.log(1 + math.abs(f1 - f1[i]))
+    d += math.log(1 + math.abs(f2 - f2[i]))
+    d += math.log(1 + math.abs(f3 - f3[i]))
+    d
+
+get_weight(dist) =>
+    w = 1.0 - (math.pow(dist, 2) / (math.pow(dist, 2) + 1.0))
+    math.max(0, w)
+
+var float prediction = 0.0
+var float confidence = 0.0
+
+if barstate.isconfirmed
+    var float[] distances = array.new_float(0)
+    var int[] indices = array.new_int(0)
+    array.clear(distances)
+    array.clear(indices)
+    
+    for i = 1 to math.min(bar_index, max_bars)
+        dist = get_dist(i)
+        if array.size(distances) < neighbors_count
+            array.push(distances, dist)
+            array.push(indices, i)
+        else
+            max_dist = array.max(distances)
+            if dist < max_dist
+                idx = array.indexof(distances, max_dist)
+                array.set(distances, idx, dist)
+                array.set(indices, idx, i)
+    
+    bullish_weight = 0.0
+    bearish_weight = 0.0
+    total_weight = 0.0
+    
+    for i = 0 to array.size(indices) - 1
+        idx = array.get(indices, i)
+        dist = array.get(distances, i)
+        weight = get_weight(dist)
+        if idx > 4
+            p_start = close[idx]
+            p_end = close[idx - 4]
+            if p_end > p_start
+                bullish_weight += weight
+            else
+                bearish_weight += weight
+            total_weight += weight
+            
+    if total_weight > 0
+        bull_prob = bullish_weight / total_weight
+        bear_prob = bearish_weight / total_weight
+        prediction := bull_prob > bear_prob ? 1.0 : -1.0
+        confidence := math.max(bull_prob, bear_prob) * 100
+    else
+        confidence := 0.0
+
+// ═══════════════════════════════════════════════════════════════════════════════
+// 🧠 MACHINE INTELLIGENCE (v63 ADAPTIVE LAYER)
+// ═══════════════════════════════════════════════════════════════════════════════
+
+// 1. DYNAMIC CONFIDENCE (Reinforcement Learning Lite)
+var int streak_win = 0
+var int streak_loss = 0
+
+// We need to track closed trades to update streaks (Simulation of PnL)
+// Verify previous trade result
+var float last_equity = 0.0
+if barstate.isfirst
+    last_equity := strategy.equity
+
+if strategy.closedtrades > strategy.closedtrades[1]
+    curr_equity = strategy.equity
+    trade_pnl = curr_equity - last_equity
+    if trade_pnl > 0
+        streak_win := streak_win + 1
+        streak_loss := 0
+    else
+        streak_loss := streak_loss + 1
+        streak_win := 0
+    last_equity := curr_equity
+
+// Determine Dynamic Threshold
+// Determine Dynamic Threshold
+dynamic_conf_threshold = conf_threshold
+if streak_win >= 3
+    dynamic_conf_threshold := conf_aggressive // Hot Hand -> Lower Standards
+// Defensive Mode REMOVED (Simulation proved it blocks recovery winners)
+
+// 2. REGIME CLASSIFIER (Trend vs Chop)
+[d_plus, d_minus, adx_val_regime] = ta.dmi(14, 14)
+vol_delta = (atr - ta.sma(atr, 20)) / ta.sma(atr, 20) * 100 // % Change in Volatility
+
+// Scoring (Simple Weighted Model)
+score_adx = math.min(100, adx_val_regime * 2) // ADX 25 = 50 pts, ADX 50 = 100 pts
+score_vol = vol_delta > 0 ? 50 : 0 // Expanding Volatility is good for Breakouts
+
+regime_score = (score_adx * 0.7) + (score_vol * 0.3)
+regime_ok = regime_score >= 30 // Filter out bottom 30% of chop
+
+// ═══════════════════════════════════════════════════════════════════════════════
+// 🚦 SIGNAL GENERATION
+// ═══════════════════════════════════════════════════════════════════════════════
+
+// RESTORED FILTERS (Required for Validation)
+persistent_bull = true
+persistent_bear = true
+for i = 0 to persistence_len - 1
+    if prediction[i] <= 0
+        persistent_bull := false
+    if prediction[i] >= 0
+        persistent_bear := false
+
+avg_atr = ta.sma(atr, vol_floor_len)
+vol_floor_ok = use_vol_floor ? (atr > avg_atr) : true
+rsi_long_ok = use_rsi_filter ? (rsi < 70) : true
+rsi_short_ok = use_rsi_filter ? (rsi > 30) : true
+[diplus, diminus, adx_val] = ta.dmi(14, 14) // Standard ADX
+adx_ok = adx_val > adx_threshold
+
+// TRIGGER LOGIC (v63 Adaptive)
+// Use 'dynamic_conf_threshold' instead of static 'conf_threshold'
+ml_bull_dyn = prediction > 0 and confidence >= dynamic_conf_threshold
+ml_bear_dyn = prediction < 0 and confidence >= dynamic_conf_threshold
+
+// COMBINED SIGNAL
+long_signal = ml_bull_dyn and persistent_bull and garch_ok and vol_floor_ok and rsi_long_ok and adx_ok and entropy_ok and is_in_session and regime_ok
+short_signal = ml_bear_dyn and persistent_bear and garch_ok and vol_floor_ok and rsi_short_ok and adx_ok and entropy_ok and is_in_session and regime_ok
+
+// ═══════════════════════════════════════════════════════════════════════════════
+// 🚪 EXITS (Standard + Circuit Breaker)
+// ═══════════════════════════════════════════════════════════════════════════════
+
+// TRAILING STOP ARITHMETIC
+// Initial stops calculated relative to current Close (at entry signal)
+atr_stop_dist = atr * sl_mult
+hard_stop_dist_long = close * (max_pct_loss_long / 100)
+hard_stop_dist_short = close * (max_pct_loss_short / 100)
+
+// Long: Stop is BELOW price. We want the HIGHER (Tighter) of the two.
+// ATR Stop = Close - ATR*3
+// Hard Stop = Close - 1.2%
+long_stop_price = math.max(close - atr_stop_dist, close - hard_stop_dist_long)
+
+// Short: Stop is ABOVE price. We want the LOWER (Tighter) of the two.
+// ATR Stop = Close + ATR*3
+// Hard Stop = Close + 0.8%
+short_stop_price = math.min(close + atr_stop_dist, close + hard_stop_dist_short)
+
+long_tp = close + atr * hard_tp_mult
+short_tp = close - atr * hard_tp_mult
+
+act_price_long = close + atr * trail_act_mult
+act_price_short = close - atr * trail_act_mult
+offset_ticks = (atr * trail_off_mult) / syminfo.mintick
+
+// ENTRY & EXIT EXECUTION
+if long_signal and strategy.position_size == 0
+    strategy.entry("Long", strategy.long)
+    // Use the combined TIGHTER stop
+    strategy.exit("Exit Long", "Long", stop=long_stop_price, limit=long_tp, trail_price=act_price_long, trail_offset=offset_ticks, comment_loss="Stop/HardCap")
+    
+if short_signal and strategy.position_size == 0
+    strategy.entry("Short", strategy.short)
+    // Use the combined TIGHTER stop
+    strategy.exit("Exit Short", "Short", stop=short_stop_price, limit=short_tp, trail_price=act_price_short, trail_offset=offset_ticks, comment_loss="Stop/HardCap")
+
+// Zombie Kill
+if strategy.opentrades > 0
+    entry_bar_idx = strategy.opentrades.entry_bar_index(strategy.opentrades - 1)
+    duration = bar_index - entry_bar_idx
+    if duration > max_duration
+        strategy.close_all(comment="Zombie Kill")
+
+// ═══════════════════════════════════════════════════════════════════════════════
+// 📊 VISUALIZATION
+// ═══════════════════════════════════════════════════════════════════════════════
+
+bgcolor(is_in_session ? color.new(color.blue, 95) : na)
+
+if barstate.islast
+    var table dash = table.new(position.top_right, 2, 8, bgcolor=color.new(color.black, 20))
+    table.cell(dash, 0, 0, "⚛️ QE M30 [v49.1 HYBRID]", text_color=color.white)
+    
+    table.cell(dash, 0, 1, "Entropy (H)", text_color=color.white)
+    ent_text = norm_entropy < entropy_threshold ? "ORDERED" : "CHAOTIC"
+    ent_col = norm_entropy < entropy_threshold ? color.lime : color.red
+    table.cell(dash, 1, 1, ent_text + " (" + str.tostring(norm_entropy, "#.1") + ")", text_color=ent_col)
+    
+    table.cell(dash, 0, 2, "Req. Conf.", text_color=color.white)
+    table.cell(dash, 1, 2, str.tostring(conf_threshold) + "%", text_color=color.yellow)
+    
+    table.cell(dash, 0, 3, "Current Conf.", text_color=color.white)
+    table.cell(dash, 1, 3, str.tostring(confidence, "#.1") + "%", text_color=confidence > conf_threshold ? color.lime : color.red)
+
+    wr = strategy.wintrades / strategy.closedtrades * 100
+    table.cell(dash, 0, 6, "Win Rate", text_color=color.white)
+    table.cell(dash, 1, 6, str.tostring(wr, "#.1") + "%", text_color=wr > 50 ? color.lime : color.red)
+
+    table.cell(dash, 0, 7, "Regime/Dyn", text_color=color.white)
+    table.cell(dash, 1, 7, str.tostring(regime_score, "#") + " / " + str.tostring(dynamic_conf_threshold) + "%", text_color=color.white)
+
+plotshape(long_signal, "Buy", shape.triangleup, location.belowbar, color.lime, size=size.small, text="QE30")
+plotshape(short_signal, "Sell", shape.triangledown, location.abovebar, color.red, size=size.small, text="QE30")

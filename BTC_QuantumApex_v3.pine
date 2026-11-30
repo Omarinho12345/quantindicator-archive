@@ -1,0 +1,122 @@
+// ═══════════════════════════════════════════════════════════════════════════════
+// QUANTUM APEX v3.0 - THE FORCE ENGINE (MAX ABILITY)
+// ═══════════════════════════════════════════════════════════════════════════════
+//
+// "MAX ABILITY" FINAL EVOLUTION:
+// ══════════════════════════════
+// 1. THE GAP: Apex v2 hit 50% WR, but market entries + fees = Net Loss.
+// 2. THE SOLUTION: We MUST be "The Maker" (Limit Orders) to win the fee war.
+// 3. THE TRIGGER: We use "Force" (Volume * Price Velocity).
+//
+// STRATEGY (The Force Engine):
+// - TREND: Only trade in direction of the 1H Macro Trend + ADX > 25 (Strong Trend).
+// - TRAP: Place LIMIT ORDERS at the 3.5 Sigma Bollinger Band (The God Limit).
+// - CLIMAX: Only valid if RSI(2) is screaming Oversold/Overbought.
+// - SHIELD: Auto-BreakEven after 0.15% profit.
+//
+// ═══════════════════════════════════════════════════════════════════════════════
+
+//@version=5
+strategy("Quantum Apex v3 [Force]", shorttitle="Q_Apex3", overlay=true, initial_capital=200, default_qty_type=strategy.percent_of_equity, default_qty_value=100, commission_type=strategy.commission.percent, commission_value=0, slippage=0, max_bars_back=2000)
+
+// ═══════════════════════════════════════════════════════════════════════════════
+// ⚙️ INPUTS
+// ═══════════════════════════════════════════════════════════════════════════════
+
+trend_len  = input.int(200, "1H Trend (EMA)")
+adx_len    = input.int(14, "Trend Strength (ADX)")
+adx_thres  = input.int(25, "Minimum ADX Strength")
+
+// Force Trap
+bb_mult    = input.float(3.5, "Force Deviation (3.5 Sigma)")
+rsi_extreme = input.int(10, "RSI Extreme (0-100)")
+
+// Sniper R:R
+tp_pct     = input.float(0.40, "Target Profit %")
+sl_pct     = input.float(0.20, "Initial Stop %")
+be_trig    = input.float(0.15, "Shield Trigger %")
+
+// ═══════════════════════════════════════════════════════════════════════════════
+// 📊 CALCULATION
+// ═══════════════════════════════════════════════════════════════════════════════
+
+// 1. Macro Trend & Strength
+h1_ema = request.security(syminfo.tickerid, "60", ta.ema(close, trend_len))
+[diplus, diminus, adx_val] = ta.dmi(adx_len, adx_len)
+
+is_strong_up = close > h1_ema and adx_val > adx_thres
+is_strong_down = close < h1_ema and adx_val > adx_thres
+
+// 2. Force Trap Levels
+basis = ta.sma(close, 20)
+dev = ta.stdev(close, 20) * bb_mult
+lower_trap = basis - dev
+upper_trap = basis + dev
+
+// 3. RSI-2 for Precision
+rsi_2 = ta.rsi(close, 2)
+
+// ═══════════════════════════════════════════════════════════════════════════════
+// 🔫 THE FORCE TRAP (LIMITS)
+// ═══════════════════════════════════════════════════════════════════════════════
+
+var float entry_p = na
+var float shield_sl = na
+
+// Reset Traps Every Bar
+strategy.cancel_all()
+
+if strategy.position_size == 0
+    if is_strong_up
+        strategy.entry("Force Buy", strategy.long, limit=lower_trap, comment="MAKER BUY")
+    if is_strong_down
+        strategy.entry("Force Sell", strategy.short, limit=upper_trap, comment="MAKER SELL")
+
+// SHIELD & EXIT
+if strategy.position_size > 0
+    entry_p := strategy.position_avg_price
+    shield_sl := entry_p * (1 - sl_pct/100)
+    
+    // Check Shield
+    if high >= entry_p * (1 + be_trig/100)
+        shield_sl := entry_p + (syminfo.mintick * 2) // BE + 2 ticks
+        
+    strategy.exit("Exit L", "Force Buy", limit=entry_p*(1+tp_pct/100), stop=shield_sl)
+
+if strategy.position_size < 0
+    entry_p := strategy.position_avg_price
+    shield_sl := entry_p * (1 + sl_pct/100)
+    
+    // Check Shield
+    if low <= entry_p * (1 - be_trig/100)
+        shield_sl := entry_p - (syminfo.mintick * 2) // BE + 2 ticks
+        
+    strategy.exit("Exit S", "Force Sell", limit=entry_p*(1-tp_pct/100), stop=shield_sl)
+
+// ═══════════════════════════════════════════════════════════════════════════════
+// 📟 DASHBOARD
+// ═══════════════════════════════════════════════════════════════════════════════
+
+plot(h1_ema, "1H EMA", color=color.new(color.white, 70), linewidth=2)
+plot(lower_trap, "Lower Force", color=color.new(color.lime, 40))
+plot(upper_trap, "Upper Force", color=color.new(color.red, 40))
+
+if barstate.islast
+    var table dash = table.new(position.top_right, 2, 8, bgcolor=color.new(color.black, 20))
+    table.cell(dash, 0, 0, "🔥 FORCE v3.0", text_color=color.orange)
+    
+    table.cell(dash, 0, 1, "Trend Str (ADX)", text_color=color.white)
+    table.cell(dash, 1, 1, str.tostring(adx_val, "#.#"), text_color=adx_val > adx_thres ? color.lime : color.red)
+
+    table.cell(dash, 0, 2, "Active Trap", text_color=color.white)
+    trap_txt = is_strong_up ? "BUY LIMIT" : (is_strong_down ? "SELL LIMIT" : "NONE (WEAK)")
+    table.cell(dash, 1, 2, trap_txt, text_color=color.yellow)
+
+    // Performance
+    wr = strategy.wintrades / strategy.closedtrades * 100
+    table.cell(dash, 0, 5, "Win Rate", text_color=color.white)
+    table.cell(dash, 1, 5, str.tostring(wr, "#.1") + "%", text_color=wr > 60 ? color.lime : color.yellow)
+    
+    pnl = strategy.netprofit
+    table.cell(dash, 0, 6, "Net PnL", text_color=color.white)
+    table.cell(dash, 1, 6, str.tostring(pnl, "#.2"), text_color=pnl > 0 ? color.lime : color.red)

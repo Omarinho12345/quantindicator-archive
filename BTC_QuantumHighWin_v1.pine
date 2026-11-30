@@ -1,0 +1,119 @@
+// ═══════════════════════════════════════════════════════════════════════════════
+// QUANTUM HIGHWIN v1.0 - MAXIMUM WIN RATE
+// ═══════════════════════════════════════════════════════════════════════════════
+//
+// OBJECTIVE: HIGH WIN RATE (Target 65%+)
+//
+// THE LOGIC:
+// ════════════════════════
+// To increase win rate, we need:
+// 1. EXTREME CONDITIONS (RSI < 20 or > 80) - High probability of bounce
+// 2. QUICK TP (0.20%) - Easy to hit, high probability
+// 3. WIDER SL (0.50%) - Give price room to breathe
+//
+// THE MATH:
+// ════════════════════════
+// With x50 leverage on $200:
+// - 0.20% TP = $20 profit per win
+// - 0.50% SL = $50 loss per loss
+// - Break-even = 71% WR
+// - Target = 75%+ WR for profit
+//
+// LEVERAGE EXPLOITATION:
+// ════════════════════════
+// We trade ONLY extreme conditions where bounce is almost guaranteed.
+// Quick scalp in and out. Win often, win small.
+//
+// ═══════════════════════════════════════════════════════════════════════════════
+
+//@version=5
+strategy("Quantum HighWin v1 [75% Target]", shorttitle="Q_HighWin", overlay=true, initial_capital=200, default_qty_type=strategy.percent_of_equity, default_qty_value=100, commission_type=strategy.commission.percent, commission_value=0.04, slippage=1, max_bars_back=1000)
+
+// ═══════════════════════════════════════════════════════════════════════════════
+// ⚙️ INPUTS
+// ═══════════════════════════════════════════════════════════════════════════════
+
+// EXTREME RSI LEVELS
+rsi_len     = input.int(7, "RSI Length (Fast)")
+rsi_extreme_ob = input.int(80, "Extreme Overbought")
+rsi_extreme_os = input.int(20, "Extreme Oversold")
+
+// HIGH WIN RATE TP/SL (Inverted R:R for higher probability)
+tp_pct      = input.float(0.20, "Quick TP %", step=0.05)
+sl_pct      = input.float(0.50, "Wide SL %", step=0.05)
+
+// ═══════════════════════════════════════════════════════════════════════════════
+// 📊 INDICATORS
+// ═══════════════════════════════════════════════════════════════════════════════
+
+rsi = ta.rsi(close, rsi_len)
+
+// EMA for trend context
+ema = ta.ema(close, 20)
+
+// ═══════════════════════════════════════════════════════════════════════════════
+// 🎯 SIGNALS - EXTREME CONDITIONS ONLY
+// ═══════════════════════════════════════════════════════════════════════════════
+
+// EXTREME OVERSOLD: RSI < 20 + First green candle (reversal confirmed)
+// High probability of at least a small bounce
+extreme_oversold = rsi < rsi_extreme_os and rsi > rsi[1] and close > open
+
+// EXTREME OVERBOUGHT: RSI > 80 + First red candle (reversal confirmed)
+// High probability of at least a small pullback
+extreme_overbought = rsi > rsi_extreme_ob and rsi < rsi[1] and close < open
+
+// Additional confirmation: Candle body strength
+body = math.abs(close - open)
+range_size = high - low
+strong_candle = range_size > 0 and body / range_size > 0.5
+
+buy_signal = extreme_oversold and strong_candle
+sell_signal = extreme_overbought and strong_candle
+
+// ═══════════════════════════════════════════════════════════════════════════════
+// 🔫 EXECUTION
+// ═══════════════════════════════════════════════════════════════════════════════
+
+if buy_signal and strategy.position_size == 0
+    strategy.entry("HW Long", strategy.long)
+    strategy.exit("TP/SL", "HW Long", limit=close*(1+tp_pct/100), stop=close*(1-sl_pct/100))
+
+if sell_signal and strategy.position_size == 0
+    strategy.entry("HW Short", strategy.short)
+    strategy.exit("TP/SL", "HW Short", limit=close*(1-tp_pct/100), stop=close*(1+sl_pct/100))
+
+// ═══════════════════════════════════════════════════════════════════════════════
+// 📟 DASHBOARD
+// ═══════════════════════════════════════════════════════════════════════════════
+
+plot(ema, "EMA", color=color.yellow, linewidth=1)
+
+if barstate.islast
+    var table dash = table.new(position.top_right, 2, 7, bgcolor=color.new(color.black, 20))
+    table.cell(dash, 0, 0, "🎯 HIGH WIN v1", text_color=color.lime)
+    
+    table.cell(dash, 0, 1, "Target WR", text_color=color.white)
+    table.cell(dash, 1, 1, "75%+", text_color=color.lime)
+
+    table.cell(dash, 0, 2, "RSI", text_color=color.white)
+    r_col = rsi < rsi_extreme_os ? color.lime : (rsi > rsi_extreme_ob ? color.red : color.gray)
+    r_state = rsi < rsi_extreme_os ? "EXTREME OS" : (rsi > rsi_extreme_ob ? "EXTREME OB" : str.tostring(rsi, "#.0"))
+    table.cell(dash, 1, 2, r_state, text_color=r_col)
+
+    table.cell(dash, 0, 3, "Signal", text_color=color.white)
+    sig_txt = buy_signal ? "🟢 BOUNCE" : (sell_signal ? "🔴 DROP" : "⚪ WAIT")
+    sig_col = buy_signal ? color.lime : (sell_signal ? color.red : color.gray)
+    table.cell(dash, 1, 3, sig_txt, text_color=sig_col)
+    
+    wr = strategy.wintrades / strategy.closedtrades * 100
+    table.cell(dash, 0, 5, "Win Rate", text_color=color.white)
+    wr_col = wr >= 70 ? color.lime : (wr >= 60 ? color.yellow : color.red)
+    table.cell(dash, 1, 5, str.tostring(wr, "#.1") + "%", text_color=wr_col)
+    
+    table.cell(dash, 0, 6, "Net PnL", text_color=color.white)
+    pnl = strategy.netprofit
+    table.cell(dash, 1, 6, str.tostring(pnl, "#.2"), text_color=pnl > 0 ? color.lime : color.red)
+
+plotshape(buy_signal, "Buy", shape.triangleup, location.belowbar, color.lime, size=size.normal)
+plotshape(sell_signal, "Sell", shape.triangledown, location.abovebar, color.red, size=size.normal)

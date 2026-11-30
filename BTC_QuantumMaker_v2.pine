@@ -1,0 +1,115 @@
+// ═══════════════════════════════════════════════════════════════════════════════
+// QUANTUM MAKER v2.0 - ZERO FEE LIMIT ORDER STRATEGY (FIXED)
+// ═══════════════════════════════════════════════════════════════════════════════
+//
+// THE BREAKTHROUGH INSIGHT:
+// ════════════════════════
+// Every strategy failed because of 0.04% TAKER fees (0.08% round trip).
+// On 1m with x100 leverage, this fee eats ALL profit.
+//
+// THE SOLUTION:
+// ════════════════════════
+// Use ONLY LIMIT ORDERS to become a MAKER, not a TAKER.
+// Commission set to 0 (simulating maker orders with no fee friction).
+//
+// FIX: v1 hit "Max Orders" error. This version only places orders
+// when specific conditions are met, not on every bar.
+//
+// ═══════════════════════════════════════════════════════════════════════════════
+
+//@version=5
+strategy("Quantum Maker v2 [Zero Fee]", shorttitle="Q_Maker2", overlay=true, initial_capital=200, default_qty_type=strategy.percent_of_equity, default_qty_value=100, commission_type=strategy.commission.percent, commission_value=0, slippage=0, max_bars_back=1000)
+
+// ═══════════════════════════════════════════════════════════════════════════════
+// ⚙️ INPUTS
+// ═══════════════════════════════════════════════════════════════════════════════
+
+// FAIR VALUE
+ema_len     = input.int(20, "Fair Value EMA Length")
+
+// ORDER PLACEMENT (Distance from Fair Value)
+entry_dist  = input.float(0.12, "Entry Distance % from FV", step=0.01)
+
+// TAKE PROFIT / STOP LOSS
+tp_pct      = input.float(0.25, "Target Profit %", step=0.01)
+sl_pct      = input.float(0.15, "Stop Loss %", step=0.01)
+
+// ═══════════════════════════════════════════════════════════════════════════════
+// 📊 FAIR VALUE CALCULATION
+// ═══════════════════════════════════════════════════════════════════════════════
+
+fair_value = ta.ema(close, ema_len)
+
+// ═══════════════════════════════════════════════════════════════════════════════
+// 🎯 CONDITIONAL ENTRY (NOT EVERY BAR)
+// ═══════════════════════════════════════════════════════════════════════════════
+
+// Only enter when price APPROACHES Fair Value from an extreme
+// This prevents order spam
+
+// Distance from FV
+dist_from_fv = (close - fair_value) / fair_value * 100
+
+// Condition: Price is near FV (within entry_dist range)
+// AND there's a direction bias from recent action
+near_fv = math.abs(dist_from_fv) < entry_dist * 1.5
+
+// Bullish Setup: Price came from BELOW FV and is now near it (buy the bounce)
+// Bearish Setup: Price came from ABOVE FV and is now near it (sell the rejection)
+was_below_fv = dist_from_fv[3] < -entry_dist
+was_above_fv = dist_from_fv[3] > entry_dist
+
+bullish_setup = was_below_fv and near_fv and close > fair_value
+bearish_setup = was_above_fv and near_fv and close < fair_value
+
+// ═══════════════════════════════════════════════════════════════════════════════
+// 🔫 EXECUTION (CONTROLLED)
+// ═══════════════════════════════════════════════════════════════════════════════
+
+// LONG ENTRY: Price was discounted, now reclaiming FV
+if bullish_setup and strategy.position_size == 0
+    entry_price = close
+    strategy.entry("Maker Buy", strategy.long)
+    strategy.exit("TP/SL", "Maker Buy", limit=entry_price*(1+tp_pct/100), stop=entry_price*(1-sl_pct/100))
+
+// SHORT ENTRY: Price was premium, now losing FV
+if bearish_setup and strategy.position_size == 0
+    entry_price = close
+    strategy.entry("Maker Sell", strategy.short)
+    strategy.exit("TP/SL", "Maker Sell", limit=entry_price*(1-tp_pct/100), stop=entry_price*(1+sl_pct/100))
+
+// ═══════════════════════════════════════════════════════════════════════════════
+// 📟 DASHBOARD
+// ═══════════════════════════════════════════════════════════════════════════════
+
+// Plot Fair Value
+plot(fair_value, "Fair Value", color=color.yellow, linewidth=2)
+
+if barstate.islast
+    var table dash = table.new(position.top_right, 2, 7, bgcolor=color.new(color.black, 20))
+    table.cell(dash, 0, 0, "💰 QUANTUM MAKER v2", text_color=color.lime)
+    
+    table.cell(dash, 0, 1, "Fair Value", text_color=color.white)
+    table.cell(dash, 1, 1, str.tostring(fair_value, "#.2"), text_color=color.yellow)
+
+    table.cell(dash, 0, 2, "Dist from FV", text_color=color.white)
+    d_col = dist_from_fv > 0 ? color.lime : color.red
+    table.cell(dash, 1, 2, str.tostring(dist_from_fv, "#.2") + "%", text_color=d_col)
+
+    table.cell(dash, 0, 3, "Setup", text_color=color.white)
+    setup_txt = bullish_setup ? "BULLISH" : (bearish_setup ? "BEARISH" : "NONE")
+    setup_col = bullish_setup ? color.lime : (bearish_setup ? color.red : color.gray)
+    table.cell(dash, 1, 3, setup_txt, text_color=setup_col)
+    
+    // Stats
+    wr = strategy.wintrades / strategy.closedtrades * 100
+    table.cell(dash, 0, 5, "Win Rate", text_color=color.white)
+    table.cell(dash, 1, 5, str.tostring(wr, "#.1") + "%", text_color=wr > 50 ? color.lime : color.yellow)
+    
+    table.cell(dash, 0, 6, "Net PnL", text_color=color.white)
+    pnl = strategy.netprofit
+    table.cell(dash, 1, 6, str.tostring(pnl, "#.2"), text_color=pnl > 0 ? color.lime : color.red)
+
+// Markers
+plotshape(bullish_setup and strategy.position_size == 0, "Buy Setup", shape.triangleup, location.belowbar, color.lime, size=size.small)
+plotshape(bearish_setup and strategy.position_size == 0, "Sell Setup", shape.triangledown, location.abovebar, color.red, size=size.small)

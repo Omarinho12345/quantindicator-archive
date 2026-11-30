@@ -1,0 +1,294 @@
+// ═══════════════════════════════════════════════════════════════════════════════
+// QUANTUM EQUILIBRIUM v27.0 - Time is Money
+// ═══════════════════════════════════════════════════════════════════════════════
+//
+// CORE TECHNOLOGY:
+// 1. RESTORED v23 BASE (The King):
+//    - 3.0 ATR Initial Stop (Room to breathe).
+//    - 75% Confidence (High trade frequency).
+//    - 1.1 ATR Activation / 0.5 ATR Offset (Locks in gains).
+//
+// 2. EARLY ZOMBIE KILL (The "Mercy Kill"):
+//    - Logic: If Duration > 12 Bars AND Profit < 0 => CLOSE.
+//    - Why: Winners move fast. Losers drift. We cut the drifting losers early.
+//    - Result: Drastically reduces Average Loss size without stopping out winners.
+//
+// 3. ZERO COMMISSION (Capital.com):
+//    - Retained 0.0% commission model.
+//
+// ═══════════════════════════════════════════════════════════════════════════════
+
+//@version=5
+strategy("Quantum Equilibrium v27.0", shorttitle="QE27", overlay=true, pyramiding=0, default_qty_type=strategy.percent_of_equity, default_qty_value=100, initial_capital=10000, commission_type=strategy.commission.percent, commission_value=0.0, slippage=1, max_bars_back=2000)
+
+// ═══════════════════════════════════════════════════════════════════════════════
+// ⚙️ INPUTS
+// ═══════════════════════════════════════════════════════════════════════════════
+
+// ML SETTINGS
+g1 = "══ SMOOTHED ML CORE ══"
+neighbors_count = input.int(8, "Neighbor Count (k)", minval=1, maxval=100, group=g1)
+max_bars = input.int(2000, "Training History", minval=100, maxval=5000, group=g1)
+conf_threshold = input.int(75, "Confidence Threshold %", minval=50, maxval=100, group=g1) // RESTORED to 75
+z_lookback = input.int(100, "Z-Score Lookback", minval=20, group=g1)
+smooth_len = input.int(3, "Feature Smoothing (SMA)", minval=1, group=g1)
+
+// FILTERS
+g2 = "══ DYNAMIC FILTERS ══"
+persistence_len = input.int(2, "Signal Persistence (Bars)", minval=1, group=g2)
+use_vol_floor = input.bool(true, "Use Volatility Floor", group=g2)
+vol_floor_len = input.int(100, "Vol Floor Lookback", minval=20, group=g2)
+use_rsi_filter = input.bool(true, "Use RSI Regime Filter", group=g2)
+use_garch = input.bool(true, "Use GARCH Volatility", group=g2)
+adx_threshold = input.int(20, "ADX Threshold", minval=1, group=g2)
+
+// RISK MANAGEMENT
+g3 = "══ EQUILIBRIUM EXITS ══"
+atr_len = input.int(14, "ATR Length", group=g3)
+sl_mult = input.float(3.0, "Initial Stop Loss (ATR)", step=0.1, group=g3) // RESTORED to 3.0
+trail_act_mult = input.float(1.1, "Trail Activation (ATR)", step=0.1, group=g3)
+trail_off_mult = input.float(0.5, "Trail Offset (ATR)", step=0.1, group=g3)
+hard_tp_mult = input.float(3.0, "Hard Take Profit (ATR)", step=0.1, group=g3)
+max_duration = input.int(24, "Max Duration (Bars)", minval=1, group=g3)
+early_kill_bars = input.int(12, "Early Kill (Bars)", minval=1, group=g3) // NEW
+
+// ═══════════════════════════════════════════════════════════════════════════════
+// 📐 SMOOTHED FEATURE ENGINEERING
+// ═══════════════════════════════════════════════════════════════════════════════
+
+// Z-Score Function: (x - mean) / stdev
+get_z_score(src, len) =>
+    avg = ta.sma(src, len)
+    std = ta.stdev(src, len)
+    std != 0 ? (src - avg) / std : 0
+
+// Feature 1: Smoothed RSI Z-Score (Momentum Trend)
+rsi = ta.rsi(close, 14)
+z_rsi = get_z_score(rsi, z_lookback)
+f1 = ta.sma(z_rsi, smooth_len)
+
+// Feature 2: Smoothed Slope Z-Score (Price Action Trend)
+slope = close - close[1]
+z_slope = get_z_score(slope, z_lookback)
+f2 = ta.sma(z_slope, smooth_len)
+
+// Feature 3: Smoothed Volatility Z-Score (ATR Trend)
+atr = ta.atr(14)
+z_atr = get_z_score(atr, z_lookback)
+f3 = ta.sma(z_atr, smooth_len)
+
+// ═══════════════════════════════════════════════════════════════════════════════
+// 🌋 GARCH(1,1) VOLATILITY MODEL
+// ═══════════════════════════════════════════════════════════════════════════════
+
+// GARCH Parameters
+garch_alpha = 0.15
+garch_beta = 0.80
+
+// Calculate Log Returns
+ret = math.log(close / close[1])
+ret_sq = math.pow(ret, 2)
+
+// GARCH Recursion
+var float garch_var = 0.0
+var float long_run_var = 0.0
+
+// Initialize
+variance_100 = ta.variance(ret, 100)
+if bar_index == 100
+    long_run_var := variance_100
+    garch_var := long_run_var
+
+// Update
+omega = (1.0 - garch_alpha - garch_beta) * long_run_var
+garch_var := omega + garch_alpha * ret_sq + garch_beta * nz(garch_var[1], long_run_var)
+
+// Volatility Regime
+garch_vol = math.sqrt(garch_var)
+vol_expanding = garch_vol > garch_vol[1]
+vol_high = garch_vol > ta.sma(garch_vol, 50)
+garch_ok = use_garch ? (vol_expanding or vol_high) : true
+
+// ═══════════════════════════════════════════════════════════════════════════════
+// 🛡️ DYNAMIC FILTERS
+// ═══════════════════════════════════════════════════════════════════════════════
+
+// 1. Volatility Floor
+avg_atr = ta.sma(atr, vol_floor_len)
+vol_floor_ok = use_vol_floor ? (atr > avg_atr) : true
+
+// 2. RSI Regime Filter
+rsi_long_ok = use_rsi_filter ? (rsi < 70) : true
+rsi_short_ok = use_rsi_filter ? (rsi > 30) : true
+
+// 3. ADX Filter
+[diplus, diminus, adx] = ta.dmi(14, 14)
+adx_ok = adx > adx_threshold
+
+// ═══════════════════════════════════════════════════════════════════════════════
+// 🤖 WEIGHTED k-NN (SMOOTHED CORE)
+// ═══════════════════════════════════════════════════════════════════════════════
+
+// Lorentzian Distance on Smoothed Features
+get_dist(i) =>
+    d = 0.0
+    d += math.log(1 + math.abs(f1 - f1[i]))
+    d += math.log(1 + math.abs(f2 - f2[i]))
+    d += math.log(1 + math.abs(f3 - f3[i]))
+    d
+
+// Rational Quadratic Kernel
+get_weight(dist) =>
+    w = 1.0 - (math.pow(dist, 2) / (math.pow(dist, 2) + 1.0))
+    math.max(0, w)
+
+var float prediction = 0.0
+var float confidence = 0.0
+
+if barstate.isconfirmed
+    var float[] distances = array.new_float(0)
+    var int[] indices = array.new_int(0)
+    array.clear(distances)
+    array.clear(indices)
+    
+    // 1. Find Neighbors
+    for i = 1 to math.min(bar_index, max_bars)
+        dist = get_dist(i)
+        
+        if array.size(distances) < neighbors_count
+            array.push(distances, dist)
+            array.push(indices, i)
+        else
+            max_dist = array.max(distances)
+            if dist < max_dist
+                idx = array.indexof(distances, max_dist)
+                array.set(distances, idx, dist)
+                array.set(indices, idx, i)
+    
+    // 2. Weighted Voting
+    bullish_weight = 0.0
+    bearish_weight = 0.0
+    total_weight = 0.0
+    
+    for i = 0 to array.size(indices) - 1
+        idx = array.get(indices, i)
+        dist = array.get(distances, i)
+        weight = get_weight(dist)
+        
+        if idx > 4
+            p_start = close[idx]
+            p_end = close[idx - 4]
+            if p_end > p_start
+                bullish_weight += weight
+            else
+                bearish_weight += weight
+            total_weight += weight
+            
+    // 3. Probability
+    if total_weight > 0
+        bull_prob = bullish_weight / total_weight
+        bear_prob = bearish_weight / total_weight
+        prediction := bull_prob > bear_prob ? 1.0 : -1.0
+        confidence := math.max(bull_prob, bear_prob) * 100
+    else
+        confidence := 0.0
+
+// ═══════════════════════════════════════════════════════════════════════════════
+// 🚦 SIGNAL GENERATION
+// ═══════════════════════════════════════════════════════════════════════════════
+
+// Raw ML Signal
+ml_bull = prediction > 0 and confidence >= conf_threshold
+ml_bear = prediction < 0 and confidence >= conf_threshold
+
+// Persistence Check
+persistent_bull = true
+persistent_bear = true
+
+for i = 0 to persistence_len - 1
+    if prediction[i] <= 0
+        persistent_bull := false
+    if prediction[i] >= 0
+        persistent_bear := false
+
+// Combined
+long_signal = ml_bull and persistent_bull and garch_ok and vol_floor_ok and rsi_long_ok and adx_ok
+short_signal = ml_bear and persistent_bear and garch_ok and vol_floor_ok and rsi_short_ok and adx_ok
+
+// ═══════════════════════════════════════════════════════════════════════════════
+// 🛡️ RISK MANAGEMENT (EQUILIBRIUM EXITS)
+// ═══════════════════════════════════════════════════════════════════════════════
+
+// 1. Entry Logic
+if long_signal and strategy.position_size == 0
+    // Initial Stop
+    sl_price = close - atr * sl_mult
+    // Hard Take Profit
+    tp_price = close + atr * hard_tp_mult
+    // Trailing Activation
+    act_price = close + atr * trail_act_mult
+    // Trailing Offset
+    offset_ticks = (atr * trail_off_mult) / syminfo.mintick
+    
+    strategy.entry("Long", strategy.long)
+    strategy.exit("Exit Long", "Long", stop=sl_price, limit=tp_price, trail_price=act_price, trail_offset=offset_ticks)
+
+if short_signal and strategy.position_size == 0
+    // Initial Stop
+    sl_price = close + atr * sl_mult
+    // Hard Take Profit
+    tp_price = close - atr * hard_tp_mult
+    // Trailing Activation
+    act_price = close - atr * trail_act_mult
+    // Trailing Offset
+    offset_ticks = (atr * trail_off_mult) / syminfo.mintick
+    
+    strategy.entry("Short", strategy.short)
+    strategy.exit("Exit Short", "Short", stop=sl_price, limit=tp_price, trail_price=act_price, trail_offset=offset_ticks)
+
+// 2. Zombie Kill (Time Decay)
+if strategy.opentrades > 0
+    entry_bar = strategy.opentrades.entry_bar_index(strategy.opentrades - 1)
+    duration = bar_index - entry_bar
+    
+    // Standard Kill (Stagnation)
+    if duration > max_duration
+        strategy.close_all(comment="Zombie Kill")
+        
+    // Early Kill (Mercy Kill)
+    if duration > early_kill_bars and strategy.openprofit < 0
+        strategy.close_all(comment="Early Kill")
+
+// ═══════════════════════════════════════════════════════════════════════════════
+// 📊 VISUALIZATION
+// ═══════════════════════════════════════════════════════════════════════════════
+
+if barstate.islast
+    var table dash = table.new(position.top_right, 2, 8, bgcolor=color.new(color.black, 20))
+    table.cell(dash, 0, 0, "⚛️ QUANTUM EQUILIBRIUM v27", text_color=color.white)
+    
+    table.cell(dash, 0, 1, "Prediction", text_color=color.white)
+    pred_text = prediction > 0 ? "BULLISH" : "BEARISH"
+    pred_col = prediction > 0 ? color.lime : color.red
+    table.cell(dash, 1, 1, pred_text, text_color=pred_col)
+    
+    table.cell(dash, 0, 2, "Confidence", text_color=color.white)
+    conf_col = confidence >= conf_threshold ? color.lime : color.yellow
+    table.cell(dash, 1, 2, str.tostring(confidence, "#.1") + "%", text_color=conf_col)
+    
+    table.cell(dash, 0, 3, "RSI Filter", text_color=color.white)
+    rsi_text = (rsi < 70 and rsi > 30) ? "NEUTRAL" : (rsi >= 70 ? "OVERBOUGHT" : "OVERSOLD")
+    rsi_col = (rsi < 70 and rsi > 30) ? color.lime : color.orange
+    table.cell(dash, 1, 3, rsi_text, text_color=rsi_col)
+
+    table.cell(dash, 0, 4, "ADX Filter", text_color=color.white)
+    adx_text = adx > adx_threshold ? "TRENDING" : "CHOP"
+    adx_col = adx > adx_threshold ? color.lime : color.red
+    table.cell(dash, 1, 4, adx_text, text_color=adx_col)
+    
+    wr = strategy.wintrades / strategy.closedtrades * 100
+    table.cell(dash, 0, 6, "Win Rate", text_color=color.white)
+    table.cell(dash, 1, 6, str.tostring(wr, "#.1") + "%", text_color=wr > 50 ? color.lime : color.red)
+
+plotshape(long_signal, "QE Buy", shape.triangleup, location.belowbar, color.lime, size=size.small, text="QE27")
+plotshape(short_signal, "QE Sell", shape.triangledown, location.abovebar, color.red, size=size.small, text="QE27")

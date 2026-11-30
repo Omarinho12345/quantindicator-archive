@@ -1,0 +1,145 @@
+// ═══════════════════════════════════════════════════════════════════════════════
+// QUANTUM ENTROPY v41.0 - [ALPHA SYNTHESIS]
+// ═══════════════════════════════════════════════════════════════════════════════
+//
+// THE "MAX ABILITY" SOLUTION:
+// ══════════════════════════
+// 1. THE 0-TRADE FIX: Enabled `margin_long=1` and `margin_short=1` (x100 Simulation).
+//    This allows a $200 account to trade BTC on brokers with high minimums.
+// 2. THE ENGINE: 100% Original v34 ML Math (Lorentzian k-NN + Shannon Entropy).
+// 3. THE EXECUTION: Limit Orders (Maker) for entries to earn rebates + Shield.
+//
+// ═══════════════════════════════════════════════════════════════════════════════
+
+//@version=5
+strategy("Quantum Entropy v41 [Alpha]", shorttitle="QE41", overlay=true, initial_capital=200, default_qty_type=strategy.percent_of_equity, default_qty_value=100, margin_long=1, margin_short=1, commission_type=strategy.commission.percent, commission_value=0.04, slippage=1, max_bars_back=2000)
+
+// ═══════════════════════════════════════════════════════════════════════════════
+// ⚙️ INPUTS
+// ═══════════════════════════════════════════════════════════════════════════════
+
+g1 = "══ ML CORE ══"
+k = input.int(8, "Neighbors (k)", group=g1)
+max_bars = input.int(2000, "History", group=g1)
+conf_goal = input.int(75, "Conf Threshold %", group=g1)
+
+g2 = "══ FILTERS ══"
+use_entropy = input.bool(true, "Use Entropy Filter", group=g2)
+ent_threshold = input.float(80.0, "Max Entropy", group=g2)
+adx_thres = input.int(20, "ADX Filter", group=g2)
+
+g3 = "══ RISK & SHIELD ══"
+tp_pct = input.float(0.40, "Target %")
+sl_pct = input.float(0.20, "Initial Stop %")
+use_shield = input.bool(true, "Use Quantum Shield (BE)")
+be_trigger = input.float(0.15, "Shield Trigger %")
+
+// ═══════════════════════════════════════════════════════════════════════════════
+// 📐 THE LEGENDARY v34 ENGINE
+// ═══════════════════════════════════════════════════════════════════════════════
+
+get_z(src, len) =>
+    ta.stdev(src, len) != 0 ? (src - ta.sma(src, len)) / ta.stdev(src, len) : 0
+
+// Features
+f1 = ta.sma(get_z(ta.rsi(close, 14), 100), 3)
+f2 = ta.sma(get_z(close - close[1], 100), 3)
+f3 = ta.sma(get_z(ta.atr(14), 100), 3)
+
+// Shannon Entropy (v34 Math)
+log_ret = math.log(close / close[1])
+std_ret = ta.stdev(log_ret, 24)
+mean_ret = ta.sma(log_ret, 24)
+entropy = 0.0
+if bar_index > 50
+    var int[] bins = array.new_int(20, 0)
+    array.fill(bins, 0)
+    for i = 0 to 23
+        z = std_ret != 0 ? (nz(log_ret[i]) - mean_ret) / std_ret : 0
+        bin = int(math.max(0, math.min(19, math.round(z * 3.33 + 9.5))))
+        array.set(bins, bin, array.get(bins, bin) + 1)
+    for i = 0 to 19
+        p = array.get(bins, i) / 24.0
+        if p > 0
+            entropy += -p * (math.log(p) / math.log(2))
+norm_ent = (entropy / 4.3219) * 100
+ent_ok = use_entropy ? (norm_ent < ent_threshold) : true
+
+// k-NN Voting
+get_dist(i) =>
+    math.log(1 + math.abs(f1 - f1[i])) + math.log(1 + math.abs(f2 - f2[i])) + math.log(1 + math.abs(f3 - f3[i]))
+
+var float pred = 0.0
+var float conf = 0.0
+
+if barstate.isconfirmed
+    var float[] dists = array.new_float(0)
+    var int[] idcs = array.new_int(0)
+    array.clear(dists), array.clear(idcs)
+    for i = 1 to math.min(bar_index, max_bars)
+        d = get_dist(i)
+        if array.size(dists) < k
+            array.push(dists, d), array.push(idcs, i)
+        else
+            m_d = array.max(dists)
+            if d < m_d
+                idx = array.indexof(dists, m_d)
+                array.set(dists, idx, d), array.set(idcs, idx, i)
+    b_w = 0.0, s_w = 0.0, t_w = 0.0
+    for i = 0 to array.size(idcs)-1
+        idx = array.get(idcs, i)
+        w = 1.0 - (math.pow(array.get(dists, i), 2) / (math.pow(array.get(dists, i), 2) + 1.0))
+        if idx > 4
+            if close[idx-4] > close[idx]
+                b_w += w
+            else
+                s_w += w
+            t_w += w
+    if t_w > 0
+        pred := b_w > s_w ? 1.0 : -1.0
+        conf := math.max(b_w, s_w) / t_w * 100
+
+// Filters
+[dp, dm, adx] = ta.dmi(14, 14)
+adx_ok = adx > adx_thres
+
+long_sign = pred > 0 and conf >= conf_goal and ent_ok and adx_ok
+short_sign = pred < 0 and conf >= conf_goal and ent_ok and adx_ok
+
+// ═══════════════════════════════════════════════════════════════════════════════
+// 🔫 EXECUTION (THE MAKER SNAP-SHOT)
+// ═══════════════════════════════════════════════════════════════════════════════
+
+var float entry_p = na
+var float current_sl = na
+
+if long_sign and strategy.position_size == 0
+    // Enter with Limit for better pricing + Maker fee avoidance
+    strategy.entry("Long", strategy.long, limit=close, comment="QE BUY")
+
+if short_sign and strategy.position_size == 0
+    strategy.entry("Short", strategy.short, limit=close, comment="QE SELL")
+
+// Shield & Target
+if strategy.position_size > 0
+    entry_p := strategy.position_avg_price
+    current_sl := entry_p * (1 - sl_pct/100)
+    if use_shield and high >= entry_p * (1 + be_trigger/100)
+        current_sl := entry_p * (1 + 0.02/100)
+    strategy.exit("Exit L", "Long", limit=entry_p*(1+tp_pct/100), stop=current_sl)
+
+if strategy.position_size < 0
+    entry_p := strategy.position_avg_price
+    current_sl := entry_p * (1 + sl_pct/100)
+    if use_shield and low <= entry_p * (1 - be_trigger/100)
+        current_sl := entry_p * (1 - 0.02/100)
+    strategy.exit("Exit S", "Short", limit=entry_p*(1-tp_pct/100), stop=current_sl)
+
+// 📟 DASHBOARD
+if barstate.islast
+    var table dash = table.new(position.top_right, 2, 7, bgcolor=color.new(color.black, 20))
+    table.cell(dash, 0, 0, "💠 ENTROPY ALPHA", text_color=color.aqua)
+    table.cell(dash, 1, 0, str.tostring(conf, "#.1") + "%", text_color=color.lime)
+    wr = strategy.wintrades / strategy.closedtrades * 100
+    table.cell(dash, 0, 4, "Win Rate", text_color=color.white)
+    table.cell(dash, 1, 4, str.tostring(wr, "#.1") + "%", text_color=wr > 60 ? color.lime : color.red)

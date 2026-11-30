@@ -1,0 +1,165 @@
+// ═══════════════════════════════════════════════════════════════════════════════
+// QUANTUM HUNTER v1.0 - THE $80/DAY MACHINE
+// ═══════════════════════════════════════════════════════════════════════════════
+//
+// OBJECTIVE: Make $80/day from $200 capital.
+// MATH: $200 × 100 Leverage = $20,000 position.
+//       0.5% move = $100 gross, ~$84 net after fees.
+//
+// PHILOSOPHY:
+// - ONE trade per day. No overtrading.
+// - Wait for the BEST setup. Quality over quantity.
+// - Use 15-minute chart for less noise, but still fast.
+// - Trade trend continuations, not reversals.
+//
+// RISK WARNING:
+// - This strategy uses 100x leverage.
+// - A 1% adverse move = 100% account loss.
+// - Only trade with money you can afford to lose.
+//
+// ═══════════════════════════════════════════════════════════════════════════════
+
+//@version=5
+strategy("Quantum Hunter v1 [$80/Day]", shorttitle="QH1", overlay=true, initial_capital=200, default_qty_type=strategy.percent_of_equity, default_qty_value=100, commission_type=strategy.commission.percent, commission_value=0.04, slippage=1, max_bars_back=500)
+
+// ═══════════════════════════════════════════════════════════════════════════════
+// ⚙️ INPUTS
+// ═══════════════════════════════════════════════════════════════════════════════
+
+// 1. TREND (Higher Timeframe)
+htf_tf = input.timeframe("60", "Trend Timeframe (1H)")
+ema_fast_len = input.int(20, "Fast EMA (Pullback)")
+ema_slow_len = input.int(50, "Slow EMA (Trend)")
+
+// 2. ENTRY FILTER (Candlestick Pattern)
+body_ratio = input.float(0.6, "Engulfing Body Ratio", step=0.1)
+
+// 3. RISK MANAGEMENT
+tp_pct = input.float(0.50, "Take Profit %", step=0.05) // Target: $100 gross
+sl_pct = input.float(0.25, "Stop Loss %", step=0.05)   // Risk: $50 (2:1 R:R)
+
+// 4. DAILY TRADE LIMIT
+max_trades_day = input.int(1, "Max Trades Per Day", minval=1, maxval=3)
+
+// ═══════════════════════════════════════════════════════════════════════════════
+// 🧠 TREND ANALYSIS (1H Timeframe)
+// ═══════════════════════════════════════════════════════════════════════════════
+
+// Get 1H EMAs
+htf_ema_fast = request.security(syminfo.tickerid, htf_tf, ta.ema(close, ema_fast_len))
+htf_ema_slow = request.security(syminfo.tickerid, htf_tf, ta.ema(close, ema_slow_len))
+htf_close = request.security(syminfo.tickerid, htf_tf, close)
+
+// Trend Detection
+uptrend = htf_ema_fast > htf_ema_slow and htf_close > htf_ema_fast
+downtrend = htf_ema_fast < htf_ema_slow and htf_close < htf_ema_fast
+
+// ═══════════════════════════════════════════════════════════════════════════════
+// 📊 PULLBACK DETECTION (Current Timeframe)
+// ═══════════════════════════════════════════════════════════════════════════════
+
+// Local EMAs for pullback reference
+ema_fast = ta.ema(close, ema_fast_len)
+ema_slow = ta.ema(close, ema_slow_len)
+
+// Pullback Zone: Price between fast and slow EMA
+in_pullback_zone = (close < ema_fast and close > ema_slow) or (close > ema_fast and close < ema_slow)
+
+// ═══════════════════════════════════════════════════════════════════════════════
+// 🕯️ CANDLESTICK PATTERNS
+// ═══════════════════════════════════════════════════════════════════════════════
+
+// Bullish Engulfing: Green candle that engulfs prior red candle
+prior_red = close[1] < open[1]
+current_green = close > open
+engulf_body = (close - open) > math.abs(close[1] - open[1])
+candle_body = math.abs(close - open)
+candle_range = high - low
+strong_body = candle_range > 0 ? (candle_body / candle_range) > body_ratio : false
+
+bullish_engulf = prior_red and current_green and engulf_body and strong_body
+
+// Bearish Engulfing: Red candle that engulfs prior green candle
+prior_green = close[1] > open[1]
+current_red = close < open
+bearish_engulf = prior_green and current_red and engulf_body and strong_body
+
+// ═══════════════════════════════════════════════════════════════════════════════
+// 📅 DAILY TRADE LIMIT
+// ═══════════════════════════════════════════════════════════════════════════════
+
+// Track trades per day
+var int trades_today = 0
+var int last_trade_day = 0
+
+current_day = dayofmonth(time)
+if current_day != last_trade_day
+    trades_today := 0
+    last_trade_day := current_day
+
+can_trade = trades_today < max_trades_day
+
+// ═══════════════════════════════════════════════════════════════════════════════
+// 🚦 SIGNALS
+// ═══════════════════════════════════════════════════════════════════════════════
+
+// LONG: 1H Uptrend + Pullback Zone + Bullish Engulfing + Under Daily Limit
+long_signal = uptrend and bullish_engulf and can_trade and strategy.position_size == 0
+
+// SHORT: 1H Downtrend + Pullback Zone + Bearish Engulfing + Under Daily Limit
+short_signal = downtrend and bearish_engulf and can_trade and strategy.position_size == 0
+
+// ═══════════════════════════════════════════════════════════════════════════════
+// 🔫 EXECUTION
+// ═══════════════════════════════════════════════════════════════════════════════
+
+if long_signal
+    strategy.entry("Hunt Long", strategy.long)
+    strategy.exit("TP/SL", "Hunt Long", limit=close * (1 + tp_pct/100), stop=close * (1 - sl_pct/100))
+    trades_today += 1
+
+if short_signal
+    strategy.entry("Hunt Short", strategy.short)
+    strategy.exit("TP/SL", "Hunt Short", limit=close * (1 - tp_pct/100), stop=close * (1 + sl_pct/100))
+    trades_today += 1
+
+// ═══════════════════════════════════════════════════════════════════════════════
+// 📟 DASHBOARD
+// ═══════════════════════════════════════════════════════════════════════════════
+
+plot(ema_fast, "EMA Fast", color=color.lime)
+plot(ema_slow, "EMA Slow", color=color.red)
+
+if barstate.islast
+    var table dash = table.new(position.top_right, 2, 8, bgcolor=color.new(color.black, 20))
+    table.cell(dash, 0, 0, "🎯 QUANTUM HUNTER", text_color=color.gold)
+    
+    table.cell(dash, 0, 1, "1H Trend", text_color=color.white)
+    trend_txt = uptrend ? "BULLISH" : (downtrend ? "BEARISH" : "NEUTRAL")
+    trend_col = uptrend ? color.lime : (downtrend ? color.red : color.gray)
+    table.cell(dash, 1, 1, trend_txt, text_color=trend_col)
+
+    table.cell(dash, 0, 2, "Trades Today", text_color=color.white)
+    table.cell(dash, 1, 2, str.tostring(trades_today) + "/" + str.tostring(max_trades_day), text_color=can_trade ? color.lime : color.red)
+    
+    table.cell(dash, 0, 3, "Target", text_color=color.white)
+    table.cell(dash, 1, 3, "$" + str.tostring(200 * 100 * tp_pct / 100, "#") + " (0.5%)", text_color=color.aqua)
+
+    table.cell(dash, 0, 4, "Risk", text_color=color.white)
+    table.cell(dash, 1, 4, "$" + str.tostring(200 * 100 * sl_pct / 100, "#") + " (0.25%)", text_color=color.orange)
+
+    wr = strategy.wintrades / strategy.closedtrades * 100
+    table.cell(dash, 0, 5, "Win Rate", text_color=color.white)
+    table.cell(dash, 1, 5, str.tostring(wr, "#.1") + "%", text_color=wr > 50 ? color.lime : color.yellow)
+    
+    table.cell(dash, 0, 6, "Net PnL", text_color=color.white)
+    pnl = strategy.netprofit
+    table.cell(dash, 1, 6, "$" + str.tostring(pnl, "#.2"), text_color=pnl > 0 ? color.lime : color.red)
+
+// Visual Markers
+plotshape(long_signal, "Buy", shape.labelup, location.belowbar, color.lime, text="HUNT", textcolor=color.white)
+plotshape(short_signal, "Sell", shape.labeldown, location.abovebar, color.red, text="HUNT", textcolor=color.white)
+
+// Alert Conditions
+alertcondition(long_signal, "Hunt Long", "Quantum Hunter: BUY Signal")
+alertcondition(short_signal, "Hunt Short", "Quantum Hunter: SELL Signal")

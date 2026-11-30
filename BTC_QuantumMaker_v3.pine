@@ -1,0 +1,116 @@
+// ═══════════════════════════════════════════════════════════════════════════════
+// QUANTUM MAKER v3.0 - OPTIMIZED MEAN REVERSION
+// ═══════════════════════════════════════════════════════════════════════════════
+//
+// REFLECTION:
+// ════════════════════════
+// - Maker v2 was the ONLY profitable strategy (+2%, 46% WR).
+// - Ultimate v1 FAILED (-0.46%, 31% WR) - over-filtered.
+// - LESSON: SIMPLICITY BEATS COMPLEXITY.
+//
+// OPTIMIZATION:
+// ════════════════════════
+// 1. Keep v2's core logic (mean reversion to EMA).
+// 2. Optimize EMA length (try 12 instead of 20 for faster reaction).
+// 3. Add TREND FILTER: Only trade WITH the higher EMA trend.
+// 4. Better R:R ratio: 2:1 instead of 1.67:1.
+//
+// ═══════════════════════════════════════════════════════════════════════════════
+
+//@version=5
+strategy("Quantum Maker v3 [Optimized]", shorttitle="Q_Maker3", overlay=true, initial_capital=200, default_qty_type=strategy.percent_of_equity, default_qty_value=100, commission_type=strategy.commission.percent, commission_value=0, slippage=0, max_bars_back=1000)
+
+// ═══════════════════════════════════════════════════════════════════════════════
+// ⚙️ INPUTS
+// ═══════════════════════════════════════════════════════════════════════════════
+
+// FAIR VALUE
+ema_fast    = input.int(12, "Fast EMA (Fair Value)")
+ema_trend   = input.int(50, "Trend EMA")
+
+// ORDER PLACEMENT
+entry_dist  = input.float(0.10, "Entry Distance % from FV", step=0.01)
+
+// RISK: 2:1 R:R
+tp_pct      = input.float(0.30, "Target Profit %", step=0.01)
+sl_pct      = input.float(0.15, "Stop Loss %", step=0.01)
+
+// ═══════════════════════════════════════════════════════════════════════════════
+// 📊 INDICATORS
+// ═══════════════════════════════════════════════════════════════════════════════
+
+fair_value = ta.ema(close, ema_fast)
+trend_line = ta.ema(close, ema_trend)
+
+// Distance from FV
+dist_from_fv = (close - fair_value) / fair_value * 100
+
+// TREND DIRECTION
+uptrend = close > trend_line
+downtrend = close < trend_line
+
+// ═══════════════════════════════════════════════════════════════════════════════
+// 🎯 ENTRY CONDITIONS
+// ═══════════════════════════════════════════════════════════════════════════════
+
+// BULLISH: In uptrend + Price pulled back below FV + Now reclaiming
+// (Buy the dip in an uptrend)
+was_below_fv = dist_from_fv[2] < -entry_dist
+reclaiming_fv = dist_from_fv > -entry_dist * 0.5 and dist_from_fv < entry_dist
+bullish_setup = uptrend and was_below_fv and reclaiming_fv and close > open
+
+// BEARISH: In downtrend + Price spiked above FV + Now losing
+// (Sell the rip in a downtrend)
+was_above_fv = dist_from_fv[2] > entry_dist
+losing_fv = dist_from_fv < entry_dist * 0.5 and dist_from_fv > -entry_dist
+bearish_setup = downtrend and was_above_fv and losing_fv and close < open
+
+// ═══════════════════════════════════════════════════════════════════════════════
+// 🔫 EXECUTION
+// ═══════════════════════════════════════════════════════════════════════════════
+
+if bullish_setup and strategy.position_size == 0
+    strategy.entry("M3 Long", strategy.long)
+    strategy.exit("TP/SL", "M3 Long", limit=close*(1+tp_pct/100), stop=close*(1-sl_pct/100))
+
+if bearish_setup and strategy.position_size == 0
+    strategy.entry("M3 Short", strategy.short)
+    strategy.exit("TP/SL", "M3 Short", limit=close*(1-tp_pct/100), stop=close*(1+sl_pct/100))
+
+// ═══════════════════════════════════════════════════════════════════════════════
+// 📟 DASHBOARD
+// ═══════════════════════════════════════════════════════════════════════════════
+
+plot(fair_value, "Fair Value", color=color.yellow, linewidth=2)
+plot(trend_line, "Trend", color=color.aqua, linewidth=1)
+
+if barstate.islast
+    var table dash = table.new(position.top_right, 2, 7, bgcolor=color.new(color.black, 20))
+    table.cell(dash, 0, 0, "💰 QUANTUM MAKER v3", text_color=color.lime)
+    
+    table.cell(dash, 0, 1, "Trend", text_color=color.white)
+    t_txt = uptrend ? "▲ UP" : (downtrend ? "▼ DOWN" : "◆ FLAT")
+    t_col = uptrend ? color.lime : (downtrend ? color.red : color.gray)
+    table.cell(dash, 1, 1, t_txt, text_color=t_col)
+
+    table.cell(dash, 0, 2, "Dist from FV", text_color=color.white)
+    d_col = dist_from_fv < 0 ? color.lime : color.red
+    table.cell(dash, 1, 2, str.tostring(dist_from_fv, "#.2") + "%", text_color=d_col)
+
+    table.cell(dash, 0, 3, "Setup", text_color=color.white)
+    setup_txt = bullish_setup ? "🟢 BUY DIP" : (bearish_setup ? "🔴 SELL RIP" : "⚪ NONE")
+    setup_col = bullish_setup ? color.lime : (bearish_setup ? color.red : color.gray)
+    table.cell(dash, 1, 3, setup_txt, text_color=setup_col)
+    
+    // Stats
+    wr = strategy.wintrades / strategy.closedtrades * 100
+    table.cell(dash, 0, 5, "Win Rate", text_color=color.white)
+    table.cell(dash, 1, 5, str.tostring(wr, "#.1") + "%", text_color=wr > 50 ? color.lime : color.yellow)
+    
+    table.cell(dash, 0, 6, "Net PnL", text_color=color.white)
+    pnl = strategy.netprofit
+    table.cell(dash, 1, 6, str.tostring(pnl, "#.2"), text_color=pnl > 0 ? color.lime : color.red)
+
+// Markers
+plotshape(bullish_setup and strategy.position_size == 0, "Buy", shape.triangleup, location.belowbar, color.lime, size=size.small)
+plotshape(bearish_setup and strategy.position_size == 0, "Sell", shape.triangledown, location.abovebar, color.red, size=size.small)

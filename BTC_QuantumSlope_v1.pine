@@ -1,0 +1,115 @@
+// ═══════════════════════════════════════════════════════════════════════════════
+// QUANTUM SLOPE v1.0 - LINEAR REGRESSION GEOMETRY
+// ═══════════════════════════════════════════════════════════════════════════════
+//
+// OBJECTIVE: TRADE CLEAN GEOMETRY.
+// ENGINE: LINEAR REGRESSION (y = mx + b).
+//
+// THE MATH:
+// 1. SLOPE (m): The Angle/Speed of price.
+// 2. R-SQUARED (r²): The "Goodness of Fit". (0.0 = Chaos, 1.0 = Perfect Line).
+//
+// THE STRATEGY:
+// - Most trends are messy (Low r²). We avoid them.
+// - We look for "Perfect Math Trends":
+//   - Slope is Steep (High Momentum).
+//   - R-Squared > 0.90 (Price is adhering strictly to the line).
+//
+// EXECUTION:
+// - Enter when Geometry is Perfect.
+// - Exit when Geometry breaks (r² drops).
+//
+// ═══════════════════════════════════════════════════════════════════════════════
+
+//@version=5
+strategy("Quantum Slope v1 [Geometry]", shorttitle="Q_Slope", overlay=true, initial_capital=200, default_qty_type=strategy.percent_of_equity, default_qty_value=100, commission_type=strategy.commission.percent, commission_value=0.04, slippage=1, max_bars_back=1000)
+
+// ═══════════════════════════════════════════════════════════════════════════════
+// ⚙️ INPUTS
+// ═══════════════════════════════════════════════════════════════════════════════
+
+// GEOMETRY SETTINGS
+len         = input.int(7, "Regression Length (Bars)")
+min_r2      = input.float(0.85, "Min R-Squared (0.0-1.0)", step=0.05)
+// ^ 0.85 means the line explains 85% of price movement (Very Clean)
+
+// RISK MANAGEMENT
+tp_pct      = input.float(0.40, "Target Profit %", step=0.05)
+sl_pct      = input.float(0.20, "Stop Loss %", step=0.05)
+
+// ═══════════════════════════════════════════════════════════════════════════════
+// 📐 LINEAR REGRESSION MATH
+// ═══════════════════════════════════════════════════════════════════════════════
+
+// 1. Calculate Slope (m)
+start_y = ta.linreg(close, len, 0)
+end_y = ta.linreg(close, len, len) // This isn't quite right for Slope in Pine
+// Pine has simple slope function:
+slope = ta.linreg(close, len, 0) - ta.linreg(close, len, 1)
+
+// 2. Calculate R-Squared (Pearson Correlation ^ 2)
+// r = Correlation(price, index)
+x = bar_index
+y = close
+correlation = ta.correlation(y, x, len)
+r_squared = correlation * correlation
+
+// ═══════════════════════════════════════════════════════════════════════════════
+// 🚦 SIGNALS
+// ═══════════════════════════════════════════════════════════════════════════════
+
+// We need a "Steepness" threshold for Slope
+// We normalize Slope by ATR to handle volatility changes
+norm_slope = slope / ta.atr(14)
+
+// CONDITIONS
+// 1. Line is "Straight" (High R²)
+is_clean = r_squared > min_r2
+
+// 2. Line is "Steep" (High Momentum)
+is_steep_up = norm_slope > 0.3
+is_steep_down = norm_slope < -0.3
+
+// TRIGGERS
+long_signal = is_clean and is_steep_up
+short_signal = is_clean and is_steep_down
+
+// ═══════════════════════════════════════════════════════════════════════════════
+// 🔫 EXECUTION
+// ═══════════════════════════════════════════════════════════════════════════════
+
+if long_signal and strategy.position_size == 0
+    strategy.entry("Geo Long", strategy.long)
+    strategy.exit("TP/SL", "Geo Long", limit=close*(1+tp_pct/100), stop=close*(1-sl_pct/100))
+
+if short_signal and strategy.position_size == 0
+    strategy.entry("Geo Short", strategy.short)
+    strategy.exit("TP/SL", "Geo Short", limit=close*(1-tp_pct/100), stop=close*(1+sl_pct/100))
+
+// ═══════════════════════════════════════════════════════════════════════════════
+// 📟 DASHBOARD
+// ═══════════════════════════════════════════════════════════════════════════════
+
+// Plot the Slope Line (Visual Confirmation)
+plot(ta.linreg(close, len, 0), "LinReg", color=color.yellow)
+
+if barstate.islast
+    var table dash = table.new(position.top_right, 2, 7, bgcolor=color.new(color.black, 20))
+    table.cell(dash, 0, 0, "📐 QUANTUM SLOPE", text_color=color.lime)
+    
+    table.cell(dash, 0, 1, "R-Squared (Fit)", text_color=color.white)
+    r2_col = r_squared > min_r2 ? color.lime : color.gray
+    table.cell(dash, 1, 1, str.tostring(r_squared, "#.2"), text_color=r2_col)
+
+    table.cell(dash, 0, 2, "Normalized Slope", text_color=color.white)
+    slope_col = math.abs(norm_slope) > 0.3 ? color.aqua : color.gray
+    table.cell(dash, 1, 2, str.tostring(norm_slope, "#.2"), text_color=slope_col)
+
+    // Stats
+    wr = strategy.wintrades / strategy.closedtrades * 100
+    table.cell(dash, 0, 4, "Win Rate", text_color=color.white)
+    table.cell(dash, 1, 4, str.tostring(wr, "#.1") + "%", text_color=wr > 50 ? color.lime : color.yellow)
+    
+    table.cell(dash, 0, 5, "Net PnL", text_color=color.white)
+    pnl = strategy.netprofit
+    table.cell(dash, 1, 5, str.tostring(pnl, "#.2"), text_color=pnl > 0 ? color.lime : color.red)

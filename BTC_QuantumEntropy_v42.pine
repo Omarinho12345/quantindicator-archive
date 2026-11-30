@@ -1,0 +1,186 @@
+// ═══════════════════════════════════════════════════════════════════════════════
+// QUANTUM ENTROPY v42.0 - [THE LEGEND 1:1 RESTORATION]
+// ═══════════════════════════════════════════════════════════════════════════════
+//
+// "MAX ABILITY" COMMAND:
+// ══════════════════════
+// I failed in v41 by over-simplifying. v42 is a 100% RAW CLONE of v34.
+// 
+// RESTORED:
+// 1. SIGNAL PERSISTENCE (Crucial for 1m stability)
+// 2. GARCH(1,1) (Volatility regime selection)
+// 3. VOLATILITY FLOOR (ATR Filter)
+// 4. RSI REGIME (Trend context)
+// 5. ATR TRAILING STOP (v34 specific execution)
+// 6. x100 MARGIN (Enabled to handle $200 account minimums)
+//
+// ═══════════════════════════════════════════════════════════════════════════════
+
+//@version=5
+strategy("Quantum Entropy v42 [The Legend]", shorttitle="QE42", overlay=true, pyramiding=0, initial_capital=200, default_qty_type=strategy.percent_of_equity, default_qty_value=100, margin_long=1, margin_short=1, commission_type=strategy.commission.percent, commission_value=0.04, slippage=1, max_bars_back=2000)
+
+// ═══════════════════════════════════════════════════════════════════════════════
+// ⚙️ INPUTS (EXACT v34 CLONE)
+// ═══════════════════════════════════════════════════════════════════════════════
+
+g1 = "══ ML CORE ══"
+neighbors_count = input.int(8, "Neighbor Count (k)", group=g1)
+max_bars = input.int(2000, "Training History", group=g1)
+conf_threshold = input.int(75, "Confidence Threshold %", group=g1)
+z_lookback = input.int(100, "Z-Score Lookback", group=g1)
+smooth_len = input.int(3, "Feature Smoothing", group=g1)
+
+g2 = "══ DYNAMIC FILTERS ══"
+persistence_len = input.int(2, "Signal Persistence", group=g2)
+use_vol_floor = input.bool(true, "Use Volatility Floor", group=g2)
+vol_floor_len = input.int(100, "Vol Floor Lookback", group=g2)
+use_rsi_filter = input.bool(true, "Use RSI Regime Filter", group=g2)
+use_garch = input.bool(true, "Use GARCH Volatility", group=g2)
+adx_threshold = input.int(20, "ADX Threshold", group=g2)
+
+g4 = "══ SHANNON ENTROPY ══"
+use_entropy = input.bool(true, "Use Entropy Filter", group=g4)
+entropy_len = input.int(24, "Entropy Lookback", group=g4)
+entropy_threshold = input.float(80.0, "Max Entropy (Block >)", group=g4)
+
+g3 = "══ RISK ENGINE ══"
+atr_len = input.int(14, "ATR Length", group=g3)
+sl_mult = input.float(3.0, "Initial Stop (ATR)", group=g3)
+trail_act_mult = input.float(1.1, "Trail Activation (ATR)", group=g3)
+trail_off_mult = input.float(0.5, "Trail Offset (ATR)", group=g3)
+hard_tp_mult = input.float(3.0, "Hard TP (ATR)", group=g3)
+max_duration = input.int(24, "Max Duration (Bars)", group=g3)
+
+// ═══════════════════════════════════════════════════════════════════════════════
+// 📐 FEATURE ENGINEERING
+// ═══════════════════════════════════════════════════════════════════════════════
+
+get_z(src, len) =>
+    ta.stdev(src, len) != 0 ? (src - ta.sma(src, len)) / ta.stdev(src, len) : 0
+
+rsi = ta.rsi(close, 14)
+f1 = ta.sma(get_z(rsi, z_lookback), smooth_len)
+f2 = ta.sma(get_z(close - close[1], z_lookback), smooth_len)
+f3 = ta.sma(get_z(ta.atr(14), z_lookback), smooth_len)
+
+// 🎲 SHANNON ENTROPY
+log_ret = math.log(close / close[1])
+std_ret = ta.stdev(log_ret, entropy_len)
+mean_ret = ta.sma(log_ret, entropy_len)
+entropy = 0.0
+if bar_index > 50
+    var int[] bins = array.new_int(20, 0)
+    array.fill(bins, 0)
+    for i = 0 to entropy_len - 1
+        z = std_ret != 0 ? (nz(log_ret[i]) - mean_ret) / std_ret : 0
+        idx = int(math.max(0, math.min(19, math.round(z * 3.33 + 9.5))))
+        array.set(bins, idx, array.get(bins, idx) + 1)
+    for i = 0 to 19
+        p = array.get(bins, i) / entropy_len
+        if p > 0
+            entropy += -p * (math.log(p) / math.log(2))
+norm_ent = (entropy / 4.3219) * 100
+ent_ok = use_entropy ? (norm_ent < entropy_threshold) : true
+
+// 🌋 GARCH(1,1)
+var float g_var = 0.0
+if bar_index == 100
+    g_var := ta.variance(log_ret, 100)
+g_var := (0.05 * g_var) + (0.15 * math.pow(log_ret, 2)) + (0.80 * nz(g_var[1], g_var))
+g_vol = math.sqrt(g_var)
+garch_ok = use_garch ? (g_vol > ta.sma(g_vol, 50)) : true
+
+// 🛡️ DYNAMIC FILTERS
+atr = ta.atr(atr_len)
+vol_floor_ok = use_vol_floor ? (atr > ta.sma(atr, vol_floor_len)) : true
+rsi_long_ok = use_rsi_filter ? (rsi < 70) : true
+rsi_short_ok = use_rsi_filter ? (rsi > 30) : true
+[diplus, diminus, adx] = ta.dmi(14, 14)
+adx_ok = adx > adx_threshold
+
+// 🤖 WEIGHTED k-NN ENGINE (v34)
+get_dist(i) =>
+    math.log(1 + math.abs(f1 - f1[i])) + math.log(1 + math.abs(f2 - f2[i])) + math.log(1 + math.abs(f3 - f3[i]))
+
+var float pred = 0.0
+var float conf = 0.0
+
+if barstate.isconfirmed
+    var float[] dists = array.new_float(0)
+    var int[] idcs = array.new_int(0)
+    array.clear(dists), array.clear(idcs)
+    for i = 1 to math.min(bar_index, max_bars)
+        d = get_dist(i)
+        if array.size(dists) < neighbors_count
+            array.push(dists, d), array.push(idcs, i)
+        else
+            m_d = array.max(dists)
+            if d < m_d
+                idx = array.indexof(dists, m_d)
+                array.set(dists, idx, d), array.set(idcs, idx, i)
+    
+    b_w = 0.0, s_w = 0.0, t_w = 0.0
+    for i = 0 to array.size(idcs) - 1
+        idx = array.get(idcs, i)
+        dist = array.get(dists, i)
+        w = 1.0 - (math.pow(dist, 2) / (math.pow(dist, 2) + 1.0))
+        if idx > 4
+            if close[idx-4] > close[idx]
+                b_w += w
+            else
+                s_w += w
+            t_w += w
+    if t_w > 0
+        pred := b_w > s_w ? 1.0 : -1.0
+        conf := math.max(b_w, s_w) / t_w * 100
+
+// SIGNAL GENERATION (EXACT v34)
+ml_bull = pred > 0 and conf >= conf_threshold
+ml_bear = pred < 0 and conf >= conf_threshold
+
+persistent_bull = true
+persistent_bear = true
+for i = 0 to persistence_len - 1
+    if pred[i] <= 0
+        persistent_bull := false
+    if pred[i] >= 0
+        persistent_bear := false
+
+long_sign = ml_bull and persistent_bull and garch_ok and vol_floor_ok and rsi_long_ok and adx_ok and ent_ok
+short_sign = ml_bear and persistent_bear and garch_ok and vol_floor_ok and rsi_short_ok and adx_ok and ent_ok
+
+// 🔫 EXECUTION (EXACT v34 RISK)
+if long_sign and strategy.position_size == 0
+    sl = close - atr * sl_mult
+    tp = close + atr * hard_tp_mult
+    trail_p = close + atr * trail_act_mult
+    trail_o = (atr * trail_off_mult) / syminfo.mintick
+    strategy.entry("Long", strategy.long)
+    strategy.exit("Exit Long", "Long", stop=sl, limit=tp, trail_price=trail_p, trail_offset=trail_o)
+
+if short_sign and strategy.position_size == 0
+    sl = close + atr * sl_mult
+    tp = close - atr * hard_tp_mult
+    trail_p = close - atr * trail_act_mult
+    trail_o = (atr * trail_off_mult) / syminfo.mintick
+    strategy.entry("Short", strategy.short)
+    strategy.exit("Exit Short", "Short", stop=sl, limit=tp, trail_price=trail_p, trail_offset=trail_o)
+
+// Zombie Kill
+if strategy.opentrades > 0
+    if (bar_index - strategy.opentrades.entry_bar_index(0)) > max_duration
+        strategy.close_all(comment="Zombie Kill")
+
+// 📟 DASHBOARD
+if barstate.islast
+    var table dash = table.new(position.top_right, 2, 8, bgcolor=color.new(color.black, 20))
+    table.cell(dash, 0, 0, "⚛️ LEGEND v42", text_color=color.aqua)
+    table.cell(dash, 1, 0, str.tostring(conf, "#.1") + "%", text_color=color.lime)
+    table.cell(dash, 0, 1, "Entropy", text_color=color.white)
+    table.cell(dash, 1, 1, str.tostring(norm_ent, "#.1"), text_color=ent_ok ? color.lime : color.red)
+    wr = strategy.wintrades / strategy.closedtrades * 100
+    table.cell(dash, 0, 6, "Win Rate", text_color=color.white)
+    table.cell(dash, 1, 6, str.tostring(wr, "#.1") + "%", text_color=wr > 60 ? color.lime : color.red)
+
+plotshape(long_sign, "BUY", shape.triangleup, location.belowbar, color.lime, size=size.small, text="V42")
+plotshape(short_sign, "SELL", shape.triangledown, location.abovebar, color.red, size=size.small, text="V42")

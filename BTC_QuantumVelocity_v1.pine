@@ -1,0 +1,114 @@
+// ═══════════════════════════════════════════════════════════════════════════════
+// QUANTUM VELOCITY v1.0 - PHYSICS OF TRADING
+// ═══════════════════════════════════════════════════════════════════════════════
+//
+// OBJECTIVE: EXPLOIT MICRO-EXHAUSTION (SCALPING)
+// PHILOSOPHY: Trading is Physics.
+// - VELOCITY = Distance / Time (Price Change / 1 Bar)
+// - MOMENTUM = Velocity * Mass (Price Change * Volume)
+//
+// THE SETUP:
+// - We track the "Flash Velocity" of every 1m candle.
+// - We calculate the 99th Percentile Threshold (Statistical Extreme).
+// - IF Velocity > 99th Percentile -> CLIMAX DETECTED.
+// - CONCLUSION: The move has expended all energy. It MUST rest or reverse.
+// - ACTION: FADE THE CLIMAX.
+//
+// MATH:
+// - No "Indicators". Just Raw Price/Volume Physics.
+//
+// ═══════════════════════════════════════════════════════════════════════════════
+
+//@version=5
+strategy("Quantum Velocity v1 [Physics]", shorttitle="QV1", overlay=true, initial_capital=200, default_qty_type=strategy.percent_of_equity, default_qty_value=100, commission_type=strategy.commission.percent, commission_value=0.04, slippage=0, max_bars_back=1000)
+
+// ═══════════════════════════════════════════════════════════════════════════════
+// ⚙️ INPUTS
+// ═══════════════════════════════════════════════════════════════════════════════
+
+// 1. PHYSICS CALCULATION
+len         = input.int(100, "Statistical Lookback")
+threshold   = input.float(3.0, "Z-Score Threshold (Sigma)", step=0.1)
+// ^ We use Z-Score of Velocity to find the 99.7% outliers (3 Sigma)
+
+// 2. RISK MANAGEMENT (x100 Safe)
+tp_pct      = input.float(0.30, "Target Profit %", step=0.05)
+sl_pct      = input.float(0.15, "Stop Loss %", step=0.05) 
+
+// ═══════════════════════════════════════════════════════════════════════════════
+// ⚛️ QUANTUM PHYSICS ENGINE
+// ═══════════════════════════════════════════════════════════════════════════════
+
+// 1. Calculate Raw Velocity (Price Change)
+velocity = math.abs(close - open)
+
+// 2. Calculate Mass (Volume relative to average)
+avg_vol = ta.sma(volume, len)
+mass = volume / avg_vol
+
+// 3. Calculate "Force" (Velocity * Mass)
+force = velocity * mass
+
+// 4. Statistical Normalization (Z-Score of Force)
+// This tells us: "How rare is this specific move?"
+mean_force = ta.sma(force, len)
+std_force = ta.stdev(force, len)
+z_force = (force - mean_force) / std_force
+
+// ═══════════════════════════════════════════════════════════════════════════════
+// 🚦 CLIMAX DETECTION
+// ═══════════════════════════════════════════════════════════════════════════════
+
+// A Climax is when Force is > 3 Standard Deviations (99.7% Event)
+is_climax = z_force > threshold
+
+// Direction of Climax
+// If Green Candle + Climax -> Buying Exhaustion -> SHORT
+climax_buy = is_climax and close > open
+
+// If Red Candle + Climax -> Selling Exhaustion -> LONG
+climax_sell = is_climax and close < open
+
+// ═══════════════════════════════════════════════════════════════════════════════
+// 🔫 ENTRY & EXIT
+// ═══════════════════════════════════════════════════════════════════════════════
+
+if climax_sell and strategy.position_size == 0
+    strategy.entry("Reversal Long", strategy.long)
+    strategy.exit("TP/SL", "Reversal Long", limit=close * (1 + tp_pct/100), stop=close * (1 - sl_pct/100))
+
+if climax_buy and strategy.position_size == 0
+    strategy.entry("Reversal Short", strategy.short)
+    strategy.exit("TP/SL", "Reversal Short", limit=close * (1 - tp_pct/100), stop=close * (1 + sl_pct/100))
+
+// ═══════════════════════════════════════════════════════════════════════════════
+// 📟 DASHBOARD
+// ═══════════════════════════════════════════════════════════════════════════════
+
+// Visualizing the Energy
+plot(z_force, "Force Z-Score", color=color.purple)
+
+if barstate.islast
+    var table dash = table.new(position.top_right, 2, 8, bgcolor=color.new(color.black, 20))
+    table.cell(dash, 0, 0, "⚛️ QUANTUM VELOCITY", text_color=color.lime)
+    
+    table.cell(dash, 0, 1, "Current Force (Z)", text_color=color.white)
+    z_col = z_force > threshold ? color.red : color.gray
+    table.cell(dash, 1, 1, str.tostring(z_force, "#.2") + "σ", text_color=z_col)
+
+    table.cell(dash, 0, 2, "Status", text_color=color.white)
+    stat_txt = is_climax ? "CLIMAX DETECTED" : "Normal Energy"
+    stat_col = is_climax ? color.orange : color.gray
+    table.cell(dash, 1, 2, stat_txt, text_color=stat_col)
+    
+    wr = strategy.wintrades / strategy.closedtrades * 100
+    table.cell(dash, 0, 5, "Win Rate", text_color=color.white)
+    table.cell(dash, 1, 5, str.tostring(wr, "#.1") + "%", text_color=wr > 60 ? color.lime : color.yellow)
+    
+    table.cell(dash, 0, 6, "Net PnL", text_color=color.white)
+    pnl = strategy.netprofit
+    table.cell(dash, 1, 6, str.tostring(pnl, "#.2"), text_color=pnl > 0 ? color.lime : color.red)
+    
+// Markers
+plotshape(climax_sell, "Buy Reversal", shape.labelup, location.belowbar, color.lime, text="REV", textcolor=color.white)
+plotshape(climax_buy, "Sell Reversal", shape.labeldown, location.abovebar, color.red, text="REV", textcolor=color.white)

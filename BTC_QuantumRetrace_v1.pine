@@ -1,0 +1,149 @@
+// ═══════════════════════════════════════════════════════════════════════════════
+// QUANTUM RETRACE v1.0 - GOLDEN POCKET SCALPER
+// ═══════════════════════════════════════════════════════════════════════════════
+//
+// OBJECTIVE: EXPLOIT THE "DIP" IN HIGH LEVERAGE MOVES.
+// PHILOSOPHY: DON'T CHASE. WAIT FOR THE RELOAD.
+//
+// THE LOGIC:
+// 1. We identify an IMPULSE CANDLE (A large move, e.g., > 0.3%).
+//    - This indicates "Smart Money" has entered.
+// 2. We DO NOT enter at the top.
+// 3. We place a LIMIT ORDER at the 50% RETRACEMENT of that candle body.
+//    - "The Golden Pocket".
+// 4. STOP LOSS: Just below the Impulse Low. (If price goes here, the move was fake).
+// 5. TAKE PROFIT: The Impulse High. (Continuation).
+//
+// ADVANTAGE:
+// - We use Limit Orders (Better Fills / Fees).
+// - We define Risk strictly based on the specific candle structure.
+// - We ride the "Wake" of the whale.
+//
+// ═══════════════════════════════════════════════════════════════════════════════
+
+//@version=5
+strategy("Quantum Retrace v1 [Fibonacci]", shorttitle="Q_Retrace", overlay=true, initial_capital=200, default_qty_type=strategy.percent_of_equity, default_qty_value=100, commission_type=strategy.commission.percent, commission_value=0.04, slippage=1, max_bars_back=1000)
+
+// ═══════════════════════════════════════════════════════════════════════════════
+// ⚙️ INPUTS
+// ═══════════════════════════════════════════════════════════════════════════════
+
+// IMPULSE DEFINITION
+min_body_pct = input.float(0.30, "Min Impulse Size (%)", step=0.05)
+// ^ The candle must be at least this big to be considered a Setup.
+
+// RETRACEMENT LEVEL
+retrace_lvl  = input.float(0.50, "Retrace Level (0.5 = 50%)", step=0.05)
+
+// RISK MANAGEMENT
+tp_mult      = input.float(1.0, "TP (Multiplier of Impulse)", step=0.1)
+// ^ 1.0 means we target the Impulse High. >1.0 means we target higher.
+
+// ═══════════════════════════════════════════════════════════════════════════════
+// 🕯️ PATTERN RECOGNITION
+// ═══════════════════════════════════════════════════════════════════════════════
+
+// Get Candle Properties
+body_size = math.abs(close - open)
+range_size = high - low
+pct_move = (body_size / open) * 100
+
+// Identify Impulse
+is_green_impulse = close > open and pct_move > min_body_pct
+is_red_impulse   = close < open and pct_move > min_body_pct
+
+// ═══════════════════════════════════════════════════════════════════════════════
+// 🔫 EXECUTION (LIMIT ORDERS)
+// ═══════════════════════════════════════════════════════════════════════════════
+
+// Stored Variables for the Setup
+var float setup_entry = na
+var float setup_stop = na
+var float setup_tp = na
+var bool pending_long = false
+var bool pending_short = false
+var int bars_since_setup = 0
+
+// 1. DETECT SETUP (On Bar Close)
+if is_green_impulse and not pending_long and strategy.position_size == 0
+    // Define the Retrace Level (Golden Pocket)
+    setup_entry := open + (body_size * retrace_lvl) // 50% up from Open? No, Open + 0.5*Body
+    // Wait. For Green: Open is Low, Close is High.
+    // Retrace means Price goes DOWN.
+    // Entry = Low + (High-Low)*0.5?
+    // Let's stick to Body Retrace. Open + (Close-Open)*0.5
+    setup_entry := open + ((close - open) * retrace_lvl) 
+    
+    setup_stop := low // Structure Invalidated below candle
+    setup_tp := close + (close - open) * tp_mult // Continuation target
+    
+    pending_long := true
+    bars_since_setup := 0
+
+if is_red_impulse and not pending_short and strategy.position_size == 0
+    // Red Candle: Open is High, Close is Low.
+    // Retrace means Price goes UP.
+    setup_entry := open + ((close - open) * retrace_lvl) // This works because (close-open) is negative
+    
+    setup_stop := high
+    setup_tp := close + (close - open) * tp_mult
+    
+    pending_short := true
+    bars_since_setup := 0
+
+// 2. MANAGE PENDING ORDERS
+if pending_long
+    bars_since_setup += 1
+    // Place Limit Order
+    strategy.entry("Retrace Buy", strategy.long, limit=setup_entry)
+    strategy.exit("TP/SL", "Retrace Buy", limit=setup_tp, stop=setup_stop)
+    
+    // Timeout: If price runs away or consolidates too long (5 bars), Cancel.
+    if bars_since_setup > 5 or high > setup_tp or low < setup_stop
+        strategy.cancel("Retrace Buy")
+        pending_long := false
+        // Note: strategy.cancel only cancels pending, not active positions.
+
+if pending_short
+    bars_since_setup += 1
+    strategy.entry("Retrace Sell", strategy.short, limit=setup_entry)
+    strategy.exit("TP/SL", "Retrace Sell", limit=setup_tp, stop=setup_stop)
+    
+    if bars_since_setup > 5 or low < setup_tp or high > setup_stop
+        strategy.cancel("Retrace Sell")
+        pending_short := false
+
+// Reset Pending if we are IN a trade
+if strategy.position_size != 0
+    pending_long := false
+    pending_short := false
+
+// ═══════════════════════════════════════════════════════════════════════════════
+// 📟 DASHBOARD
+// ═══════════════════════════════════════════════════════════════════════════════
+
+if barstate.islast
+    var table dash = table.new(position.top_right, 2, 7, bgcolor=color.new(color.black, 20))
+    table.cell(dash, 0, 0, "🏹 QUANTUM RETRACE", text_color=color.lime)
+    
+    table.cell(dash, 0, 1, "Status", text_color=color.white)
+    stat = pending_long ? "WAITING FOR DIP" : (pending_short ? "WAITING FOR RIP" : "SCANNING")
+    stat_col = pending_long ? color.lime : (pending_short ? color.red : color.gray)
+    table.cell(dash, 1, 1, stat, text_color=stat_col)
+
+    table.cell(dash, 0, 2, "Last Impulse", text_color=color.white)
+    imp_txt = str.tostring(pct_move, "#.2") + "%"
+    table.cell(dash, 1, 2, imp_txt, text_color=color.white)
+    
+    // Stats
+    wr = strategy.wintrades / strategy.closedtrades * 100
+    table.cell(dash, 0, 4, "Win Rate", text_color=color.white)
+    table.cell(dash, 1, 4, str.tostring(wr, "#.1") + "%", text_color=wr > 50 ? color.lime : color.yellow)
+    
+    table.cell(dash, 0, 5, "Net PnL", text_color=color.white)
+    pnl = strategy.netprofit
+    table.cell(dash, 1, 5, str.tostring(pnl, "#.2"), text_color=pnl > 0 ? color.lime : color.red)
+
+// Visualization
+plotshape(is_green_impulse, "Impulse Up", shape.triangleup, location.belowbar, color.yellow, size=size.small)
+plotshape(is_red_impulse, "Impulse Down", shape.triangledown, location.abovebar, color.yellow, size=size.small)

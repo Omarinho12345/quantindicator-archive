@@ -1,0 +1,258 @@
+// ═══════════════════════════════════════════════════════════════════════════════
+// QUANTUM KERNEL v9.0 - Weighted Machine Learning System
+// ═══════════════════════════════════════════════════════════════════════════════
+//
+// CORE TECHNOLOGY:
+// 1. WEIGHTED k-NN (Kernel Regression):
+//    - Unlike v8 (Democratic Voting), v9 uses "Meritocratic Voting".
+//    - Neighbors are weighted by their similarity using a Kernel Function.
+//    - Closer neighbors have exponentially more influence.
+//
+// 2. RATIONAL QUADRATIC KERNEL:
+//    - Formula: k(d) = 1 - (d^2 / (d^2 + c))
+//    - Why? Perfect for "heavy-tailed" data like Bitcoin. It doesn't punish
+//      outliers as severely as Gaussian kernels, allowing for better adaptation.
+//
+// 3. CONFIDENCE THRESHOLD:
+//    - Only trades if Weighted Probability > 70% (adjustable).
+//    - Filters out "unsure" signals where neighbors are split.
+//
+// 4. NADARAYA-WATSON ESTIMATOR:
+//    - Non-parametric regression to estimate the underlying trend.
+//    - Acts as a dynamic "envelope" for mean reversion.
+//
+// ═══════════════════════════════════════════════════════════════════════════════
+
+//@version=5
+strategy("Quantum Kernel v9.0", shorttitle="QK9", overlay=true, pyramiding=0, default_qty_type=strategy.percent_of_equity, default_qty_value=100, initial_capital=10000, commission_type=strategy.commission.percent, commission_value=0.075, slippage=1, max_bars_back=2000)
+
+// ═══════════════════════════════════════════════════════════════════════════════
+// ⚙️ INPUTS
+// ═══════════════════════════════════════════════════════════════════════════════
+
+// MACHINE LEARNING SETTINGS
+g1 = "══ WEIGHTED ML (KERNEL) ══"
+neighbors_count = input.int(8, "Neighbor Count (k)", minval=1, maxval=100, group=g1)
+max_bars = input.int(2000, "Training History", minval=100, maxval=5000, group=g1)
+feature_count = input.int(5, "Feature Count", minval=2, maxval=5, group=g1)
+kernel_c = input.float(1.0, "Kernel Parameter (c)", minval=0.1, step=0.1, group=g1, tooltip="Controls kernel width. Lower = sharper weighting")
+conf_threshold = input.int(70, "Confidence Threshold %", minval=50, maxval=100, group=g1, tooltip="Minimum weighted probability to trade")
+
+// REGIME SETTINGS (NADARAYA-WATSON)
+g2 = "══ NADARAYA-WATSON ENVELOPE ══"
+nw_bandwidth = input.float(8.0, "Bandwidth (h)", minval=1.0, step=0.5, group=g2)
+nw_mult = input.float(3.0, "Envelope Multiplier", minval=1.0, step=0.1, group=g2)
+
+// RISK MANAGEMENT
+g3 = "══ RISK MANAGEMENT ══"
+atr_len = input.int(14, "ATR Length", group=g3)
+sl_mult = input.float(2.0, "Stop Loss (ATR)", step=0.1, group=g3)
+tp_mult = input.float(3.0, "Take Profit (ATR)", step=0.1, group=g3)
+
+// ═══════════════════════════════════════════════════════════════════════════════
+// 🧠 FEATURE ENGINEERING
+// ═══════════════════════════════════════════════════════════════════════════════
+
+// Normalize function (Min-Max Scaling)
+normalize(val, len) =>
+    hi = ta.highest(val, len)
+    lo = ta.lowest(val, len)
+    (val - lo) / (hi - lo)
+
+// Feature 1: RSI (Momentum)
+f1 = ta.rsi(close, 14)
+f1_norm = normalize(f1, 14)
+
+// Feature 2: CCI (Cyclical)
+f2 = ta.cci(close, 20)
+f2_norm = normalize(f2, 20)
+
+// Feature 3: ADX (Trend Strength)
+[diplus, diminus, adx] = ta.dmi(14, 14)
+f3 = adx
+f3_norm = normalize(f3, 14)
+
+// Feature 4: Volume (Participation)
+f4 = ta.rsi(volume, 14)
+f4_norm = normalize(f4, 14)
+
+// Feature 5: Volatility (ATR)
+f5 = ta.atr(14)
+f5_norm = normalize(f5, 14)
+
+// ═══════════════════════════════════════════════════════════════════════════════
+// 🤖 WEIGHTED k-NN (KERNEL REGRESSION)
+// ═══════════════════════════════════════════════════════════════════════════════
+
+// Lorentzian Distance: d(x,y) = ln(1 + |x - y|)
+get_lorentzian_distance(i) =>
+    d = 0.0
+    d += math.log(1 + math.abs(f1_norm - f1_norm[i]))
+    d += math.log(1 + math.abs(f2_norm - f2_norm[i]))
+    if feature_count >= 3
+        d += math.log(1 + math.abs(f3_norm - f3_norm[i]))
+    if feature_count >= 4
+        d += math.log(1 + math.abs(f4_norm - f4_norm[i]))
+    if feature_count >= 5
+        d += math.log(1 + math.abs(f5_norm - f5_norm[i]))
+    d
+
+// Rational Quadratic Kernel: k(d) = 1 - (d^2 / (d^2 + c))
+// Returns weight between 0 and 1. Closer distance = Higher weight.
+get_kernel_weight(dist) =>
+    w = 1.0 - (math.pow(dist, 2) / (math.pow(dist, 2) + kernel_c))
+    math.max(0, w) // Ensure non-negative
+
+var float prediction = 0.0
+var float confidence = 0.0
+
+if barstate.isconfirmed
+    
+    // Arrays to store nearest neighbors
+    var float[] distances = array.new_float(0)
+    var int[] indices = array.new_int(0)
+    array.clear(distances)
+    array.clear(indices)
+    
+    // 1. Find Neighbors
+    for i = 1 to math.min(bar_index, max_bars)
+        dist = get_lorentzian_distance(i)
+        
+        if array.size(distances) < neighbors_count
+            array.push(distances, dist)
+            array.push(indices, i)
+        else
+            max_dist = array.max(distances)
+            if dist < max_dist
+                idx = array.indexof(distances, max_dist)
+                array.set(distances, idx, dist)
+                array.set(indices, idx, i)
+    
+    // 2. Weighted Voting
+    bullish_weight = 0.0
+    bearish_weight = 0.0
+    total_weight = 0.0
+    
+    for i = 0 to array.size(indices) - 1
+        idx = array.get(indices, i)
+        dist = array.get(distances, i)
+        
+        // Calculate Weight using Kernel
+        weight = get_kernel_weight(dist)
+        
+        // Check Outcome (Safe History Referencing)
+        if idx > 4
+            p_start = close[idx]
+            p_end = close[idx - 4]
+            
+            if p_end > p_start
+                bullish_weight += weight
+            else
+                bearish_weight += weight
+            
+            total_weight += weight
+            
+    // 3. Calculate Weighted Probability
+    if total_weight > 0
+        bull_prob = bullish_weight / total_weight
+        bear_prob = bearish_weight / total_weight
+        
+        prediction := bull_prob > bear_prob ? 1.0 : -1.0
+        confidence := math.max(bull_prob, bear_prob) * 100 // Percentage
+    else
+        confidence := 0.0
+
+// ═══════════════════════════════════════════════════════════════════════════════
+// 📉 NADARAYA-WATSON ESTIMATOR (ENVELOPE)
+// ═══════════════════════════════════════════════════════════════════════════════
+// Non-parametric regression for dynamic S/R levels
+
+// Gaussian Kernel for NW
+nw_kernel(x) =>
+    math.exp(-math.pow(x, 2) / (2 * math.pow(nw_bandwidth, 2)))
+
+// Calculate NW Estimator (Rational approach for Pine efficiency)
+// We use a simplified weighted average over a window
+nw_len = 50
+float num = 0.0
+float den = 0.0
+for i = 0 to nw_len - 1
+    w = nw_kernel(i)
+    num += w * close[i]
+    den += w
+
+nw_est = den != 0 ? num / den : close
+
+// Dynamic Bands (using ATR)
+atr = ta.atr(atr_len)
+nw_upper = nw_est + atr * nw_mult
+nw_lower = nw_est - atr * nw_mult
+
+// ═══════════════════════════════════════════════════════════════════════════════
+// 🚦 SIGNAL GENERATION
+// ═══════════════════════════════════════════════════════════════════════════════
+
+// ML Signal: Direction + High Confidence
+ml_long = prediction > 0 and confidence >= conf_threshold
+ml_short = prediction < 0 and confidence >= conf_threshold
+
+// Envelope Filter:
+// Buy: Price is NOT above Upper Band (don't buy tops)
+// Sell: Price is NOT below Lower Band (don't sell bottoms)
+env_long_ok = close < nw_upper
+env_short_ok = close > nw_lower
+
+// Combined
+long_signal = ml_long and env_long_ok
+short_signal = ml_short and env_short_ok
+
+// ═══════════════════════════════════════════════════════════════════════════════
+// 🛡️ RISK MANAGEMENT
+// ═══════════════════════════════════════════════════════════════════════════════
+
+if long_signal and strategy.position_size == 0
+    sl = close - atr * sl_mult
+    tp = close + atr * tp_mult
+    strategy.entry("Long", strategy.long)
+    strategy.exit("Exit Long", "Long", stop=sl, limit=tp)
+
+if short_signal and strategy.position_size == 0
+    sl = close + atr * sl_mult
+    tp = close - atr * tp_mult
+    strategy.entry("Short", strategy.short)
+    strategy.exit("Exit Short", "Short", stop=sl, limit=tp)
+
+// ═══════════════════════════════════════════════════════════════════════════════
+// 📊 VISUALIZATION
+// ═══════════════════════════════════════════════════════════════════════════════
+
+// NW Envelope
+plot(nw_est, "NW Est", color=color.gray)
+p1 = plot(nw_upper, "NW Upper", color=color.red)
+p2 = plot(nw_lower, "NW Lower", color=color.green)
+fill(p1, p2, color=color.new(color.blue, 95))
+
+// Dashboard
+if barstate.islast
+    var table dash = table.new(position.top_right, 2, 6, bgcolor=color.new(color.black, 20))
+    table.cell(dash, 0, 0, "⚛️ QUANTUM KERNEL v9", text_color=color.white)
+    
+    table.cell(dash, 0, 1, "Prediction", text_color=color.white)
+    pred_text = prediction > 0 ? "BULLISH" : "BEARISH"
+    pred_col = prediction > 0 ? color.lime : color.red
+    table.cell(dash, 1, 1, pred_text, text_color=pred_col)
+    
+    table.cell(dash, 0, 2, "Confidence", text_color=color.white)
+    conf_col = confidence >= conf_threshold ? color.lime : color.yellow
+    table.cell(dash, 1, 2, str.tostring(confidence, "#.1") + "%", text_color=conf_col)
+    
+    table.cell(dash, 0, 3, "Threshold", text_color=color.white)
+    table.cell(dash, 1, 3, str.tostring(conf_threshold) + "%", text_color=color.gray)
+    
+    wr = strategy.wintrades / strategy.closedtrades * 100
+    table.cell(dash, 0, 4, "Win Rate", text_color=color.white)
+    table.cell(dash, 1, 4, str.tostring(wr, "#.1") + "%", text_color=wr > 50 ? color.lime : color.red)
+
+// Signals
+plotshape(long_signal, "Buy", shape.triangleup, location.belowbar, color.lime, size=size.small, text="QK9")
+plotshape(short_signal, "Sell", shape.triangledown, location.abovebar, color.red, size=size.small, text="QK9")

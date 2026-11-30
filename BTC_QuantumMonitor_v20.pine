@@ -1,0 +1,331 @@
+// ═══════════════════════════════════════════════════════════════════════════════
+// QUANTUM MONITOR v20.0 - The Black Box Recorder
+// ═══════════════════════════════════════════════════════════════════════════════
+//
+// CORE TECHNOLOGY:
+// 1. RESTORED v16 CORE (The "Gold"):
+//    - Exact replica of Quantum Dynamics v16.0.
+//    - Wide Stop (3.0 ATR) + Dynamic Trailing (1.5/1.0).
+//    - Goal: Restore the 70% Win Rate.
+//
+// 2. LOSS SCREENER (The "Monitor"):
+//    - Diagnostic tool to analyze the 30% losers.
+//    - Logs: MFE (Max Favorable Excursion), Duration, RSI @ Entry.
+//    - Purpose: Find the "Common Denominator" of losses.
+//
+// ═══════════════════════════════════════════════════════════════════════════════
+
+//@version=5
+strategy("Quantum Monitor v20.0", shorttitle="QM20", overlay=true, pyramiding=0, default_qty_type=strategy.percent_of_equity, default_qty_value=100, initial_capital=10000, commission_type=strategy.commission.percent, commission_value=0.075, slippage=1, max_bars_back=2000)
+
+// ═══════════════════════════════════════════════════════════════════════════════
+// ⚙️ INPUTS (v16 STANDARD)
+// ═══════════════════════════════════════════════════════════════════════════════
+
+// ML SETTINGS
+g1 = "══ SMOOTHED ML CORE ══"
+neighbors_count = input.int(8, "Neighbor Count (k)", minval=1, maxval=100, group=g1)
+max_bars = input.int(2000, "Training History", minval=100, maxval=5000, group=g1)
+conf_threshold = input.int(75, "Confidence Threshold %", minval=50, maxval=100, group=g1)
+z_lookback = input.int(100, "Z-Score Lookback", minval=20, group=g1)
+smooth_len = input.int(3, "Feature Smoothing (SMA)", minval=1, group=g1)
+
+// FILTERS
+g2 = "══ DYNAMIC FILTERS ══"
+persistence_len = input.int(2, "Signal Persistence (Bars)", minval=1, group=g2)
+use_vol_floor = input.bool(true, "Use Volatility Floor", group=g2)
+vol_floor_len = input.int(100, "Vol Floor Lookback", minval=20, group=g2)
+use_rsi_filter = input.bool(true, "Use RSI Regime Filter", group=g2)
+use_garch = input.bool(true, "Use GARCH Volatility", group=g2)
+
+// RISK MANAGEMENT
+g3 = "══ DYNAMIC TRAILING ══"
+atr_len = input.int(14, "ATR Length", group=g3)
+sl_mult = input.float(3.0, "Initial Stop Loss (ATR)", step=0.1, group=g3)
+trail_act_mult = input.float(1.5, "Trail Activation (ATR)", step=0.1, group=g3)
+trail_off_mult = input.float(1.0, "Trail Offset (ATR)", step=0.1, group=g3)
+
+// ═══════════════════════════════════════════════════════════════════════════════
+// 📐 SMOOTHED FEATURE ENGINEERING
+// ═══════════════════════════════════════════════════════════════════════════════
+
+// Z-Score Function: (x - mean) / stdev
+get_z_score(src, len) =>
+    avg = ta.sma(src, len)
+    std = ta.stdev(src, len)
+    std != 0 ? (src - avg) / std : 0
+
+// Feature 1: Smoothed RSI Z-Score (Momentum Trend)
+rsi = ta.rsi(close, 14)
+z_rsi = get_z_score(rsi, z_lookback)
+f1 = ta.sma(z_rsi, smooth_len)
+
+// Feature 2: Smoothed Slope Z-Score (Price Action Trend)
+slope = close - close[1]
+z_slope = get_z_score(slope, z_lookback)
+f2 = ta.sma(z_slope, smooth_len)
+
+// Feature 3: Smoothed Volatility Z-Score (ATR Trend)
+atr = ta.atr(14)
+z_atr = get_z_score(atr, z_lookback)
+f3 = ta.sma(z_atr, smooth_len)
+
+// ═══════════════════════════════════════════════════════════════════════════════
+// 🌋 GARCH(1,1) VOLATILITY MODEL
+// ═══════════════════════════════════════════════════════════════════════════════
+
+// GARCH Parameters
+garch_alpha = 0.15
+garch_beta = 0.80
+
+// Calculate Log Returns
+ret = math.log(close / close[1])
+ret_sq = math.pow(ret, 2)
+
+// GARCH Recursion
+var float garch_var = 0.0
+var float long_run_var = 0.0
+
+// Initialize
+variance_100 = ta.variance(ret, 100)
+if bar_index == 100
+    long_run_var := variance_100
+    garch_var := long_run_var
+
+// Update
+omega = (1.0 - garch_alpha - garch_beta) * long_run_var
+garch_var := omega + garch_alpha * ret_sq + garch_beta * nz(garch_var[1], long_run_var)
+
+// Volatility Regime
+garch_vol = math.sqrt(garch_var)
+vol_expanding = garch_vol > garch_vol[1]
+vol_high = garch_vol > ta.sma(garch_vol, 50)
+garch_ok = use_garch ? (vol_expanding or vol_high) : true
+
+// ═══════════════════════════════════════════════════════════════════════════════
+// 🛡️ DYNAMIC FILTERS
+// ═══════════════════════════════════════════════════════════════════════════════
+
+// 1. Volatility Floor
+avg_atr = ta.sma(atr, vol_floor_len)
+vol_floor_ok = use_vol_floor ? (atr > avg_atr) : true
+
+// 2. RSI Regime Filter
+// Don't buy if Overbought (>70), Don't sell if Oversold (<30)
+rsi_long_ok = use_rsi_filter ? (rsi < 70) : true
+rsi_short_ok = use_rsi_filter ? (rsi > 30) : true
+
+// ═══════════════════════════════════════════════════════════════════════════════
+// 🤖 WEIGHTED k-NN (SMOOTHED CORE)
+// ═══════════════════════════════════════════════════════════════════════════════
+
+// Lorentzian Distance on Smoothed Features
+get_dist(i) =>
+    d = 0.0
+    d += math.log(1 + math.abs(f1 - f1[i]))
+    d += math.log(1 + math.abs(f2 - f2[i]))
+    d += math.log(1 + math.abs(f3 - f3[i]))
+    d
+
+// Rational Quadratic Kernel
+get_weight(dist) =>
+    w = 1.0 - (math.pow(dist, 2) / (math.pow(dist, 2) + 1.0))
+    math.max(0, w)
+
+var float prediction = 0.0
+var float confidence = 0.0
+
+if barstate.isconfirmed
+    var float[] distances = array.new_float(0)
+    var int[] indices = array.new_int(0)
+    array.clear(distances)
+    array.clear(indices)
+    
+    // 1. Find Neighbors
+    for i = 1 to math.min(bar_index, max_bars)
+        dist = get_dist(i)
+        
+        if array.size(distances) < neighbors_count
+            array.push(distances, dist)
+            array.push(indices, i)
+        else
+            max_dist = array.max(distances)
+            if dist < max_dist
+                idx = array.indexof(distances, max_dist)
+                array.set(distances, idx, dist)
+                array.set(indices, idx, i)
+    
+    // 2. Weighted Voting
+    bullish_weight = 0.0
+    bearish_weight = 0.0
+    total_weight = 0.0
+    
+    for i = 0 to array.size(indices) - 1
+        idx = array.get(indices, i)
+        dist = array.get(distances, i)
+        weight = get_weight(dist)
+        
+        if idx > 4
+            p_start = close[idx]
+            p_end = close[idx - 4]
+            if p_end > p_start
+                bullish_weight += weight
+            else
+                bearish_weight += weight
+            total_weight += weight
+            
+    // 3. Probability
+    if total_weight > 0
+        bull_prob = bullish_weight / total_weight
+        bear_prob = bearish_weight / total_weight
+        prediction := bull_prob > bear_prob ? 1.0 : -1.0
+        confidence := math.max(bull_prob, bear_prob) * 100
+    else
+        confidence := 0.0
+
+// ═══════════════════════════════════════════════════════════════════════════════
+// 🚦 SIGNAL GENERATION
+// ═══════════════════════════════════════════════════════════════════════════════
+
+// Raw ML Signal
+ml_bull = prediction > 0 and confidence >= conf_threshold
+ml_bear = prediction < 0 and confidence >= conf_threshold
+
+// Persistence Check
+persistent_bull = true
+persistent_bear = true
+
+for i = 0 to persistence_len - 1
+    if prediction[i] <= 0
+        persistent_bull := false
+    if prediction[i] >= 0
+        persistent_bear := false
+
+// Combined
+long_signal = ml_bull and persistent_bull and garch_ok and vol_floor_ok and rsi_long_ok
+short_signal = ml_bear and persistent_bear and garch_ok and vol_floor_ok and rsi_short_ok
+
+// ═══════════════════════════════════════════════════════════════════════════════
+// 🕵️ LOSS SCREENER (DIAGNOSTICS)
+// ═══════════════════════════════════════════════════════════════════════════════
+
+// Tracking Variables
+var float t_entry_price = na
+var int t_entry_bar = na
+var float t_entry_rsi = na
+var float t_entry_vol = na
+var float t_max_price = na
+var float t_min_price = na
+var float t_entry_atr = na
+
+// Capture Entry Data
+if (long_signal or short_signal) and strategy.position_size == 0
+    t_entry_price := close
+    t_entry_bar := bar_index
+    t_entry_rsi := rsi
+    t_entry_vol := atr
+    t_entry_atr := atr
+    t_max_price := high
+    t_min_price := low
+
+// Track MFE (Max Favorable Excursion)
+if strategy.position_size > 0
+    t_max_price := math.max(t_max_price, high)
+if strategy.position_size < 0
+    t_min_price := math.min(t_min_price, low)
+
+// Loss Arrays (Store Last 5)
+var float[] loss_mfe = array.new_float(0)
+var int[] loss_dur = array.new_int(0)
+var float[] loss_rsi = array.new_float(0)
+var float[] loss_vol = array.new_float(0)
+
+// Detect Loss Exit
+if strategy.position_size == 0 and strategy.position_size[1] != 0
+    if strategy.netprofit < strategy.netprofit[1] // It was a loss
+        // Calculate Metrics
+        mfe_atr = 0.0
+        if strategy.position_size[1] > 0 // Long Loss
+            mfe_atr := (t_max_price - t_entry_price) / t_entry_atr
+        else // Short Loss
+            mfe_atr := (t_entry_price - t_min_price) / t_entry_atr
+            
+        duration = bar_index - t_entry_bar
+        
+        // Store Data
+        array.unshift(loss_mfe, mfe_atr)
+        array.unshift(loss_dur, duration)
+        array.unshift(loss_rsi, t_entry_rsi)
+        array.unshift(loss_vol, t_entry_vol)
+        
+        // Keep only last 5
+        if array.size(loss_mfe) > 5
+            array.pop(loss_mfe)
+            array.pop(loss_dur)
+            array.pop(loss_rsi)
+            array.pop(loss_vol)
+
+// ═══════════════════════════════════════════════════════════════════════════════
+// 🛡️ RISK MANAGEMENT (DYNAMIC TRAILING)
+// ═══════════════════════════════════════════════════════════════════════════════
+
+if long_signal and strategy.position_size == 0
+    sl_price = close - atr * sl_mult
+    act_price = close + atr * trail_act_mult
+    offset_ticks = (atr * trail_off_mult) / syminfo.mintick
+    strategy.entry("Long", strategy.long)
+    strategy.exit("Exit Long", "Long", stop=sl_price, trail_price=act_price, trail_offset=offset_ticks)
+
+if short_signal and strategy.position_size == 0
+    sl_price = close + atr * sl_mult
+    act_price = close - atr * trail_act_mult
+    offset_ticks = (atr * trail_off_mult) / syminfo.mintick
+    strategy.entry("Short", strategy.short)
+    strategy.exit("Exit Short", "Short", stop=sl_price, trail_price=act_price, trail_offset=offset_ticks)
+
+// ═══════════════════════════════════════════════════════════════════════════════
+// 📊 VISUALIZATION (MONITOR)
+// ═══════════════════════════════════════════════════════════════════════════════
+
+if barstate.islast
+    // Main Dashboard
+    var table dash = table.new(position.top_right, 2, 7, bgcolor=color.new(color.black, 20))
+    table.cell(dash, 0, 0, "⚛️ QUANTUM MONITOR v20", text_color=color.white)
+    
+    wr = strategy.wintrades / strategy.closedtrades * 100
+    table.cell(dash, 0, 1, "Win Rate", text_color=color.white)
+    table.cell(dash, 1, 1, str.tostring(wr, "#.1") + "%", text_color=wr > 50 ? color.lime : color.red)
+    
+    // Loss Screener Table
+    var table screener = table.new(position.middle_right, 5, 6, bgcolor=color.new(color.black, 20), border_width=1)
+    table.cell(screener, 0, 0, "LOSS #", text_color=color.white, bgcolor=color.gray)
+    table.cell(screener, 1, 0, "MFE (ATR)", text_color=color.white, bgcolor=color.gray)
+    table.cell(screener, 2, 0, "DUR (Bars)", text_color=color.white, bgcolor=color.gray)
+    table.cell(screener, 3, 0, "RSI In", text_color=color.white, bgcolor=color.gray)
+    table.cell(screener, 4, 0, "Vol In", text_color=color.white, bgcolor=color.gray)
+    
+    // Populate Screener
+    if array.size(loss_mfe) > 0
+        for i = 0 to array.size(loss_mfe) - 1
+            table.cell(screener, 0, i+1, str.tostring(i+1), text_color=color.white)
+            
+            // MFE
+            mfe = array.get(loss_mfe, i)
+            mfe_col = mfe > 1.0 ? color.lime : (mfe > 0.5 ? color.yellow : color.red)
+            table.cell(screener, 1, i+1, str.tostring(mfe, "#.2"), text_color=mfe_col)
+            
+            // Duration
+            dur = array.get(loss_dur, i)
+            dur_col = dur > 20 ? color.red : color.white
+            table.cell(screener, 2, i+1, str.tostring(dur), text_color=dur_col)
+            
+            // RSI
+            r = array.get(loss_rsi, i)
+            table.cell(screener, 3, i+1, str.tostring(r, "#.0"), text_color=color.white)
+            
+            // Vol
+            v = array.get(loss_vol, i)
+            table.cell(screener, 4, i+1, str.tostring(v, "#.0"), text_color=color.white)
+
+plotshape(long_signal, "QM Buy", shape.triangleup, location.belowbar, color.lime, size=size.small, text="QM20")
+plotshape(short_signal, "QM Sell", shape.triangledown, location.abovebar, color.red, size=size.small, text="QM20")

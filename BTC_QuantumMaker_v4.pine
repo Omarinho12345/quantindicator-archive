@@ -1,0 +1,90 @@
+// ═══════════════════════════════════════════════════════════════════════════════
+// QUANTUM MAKER v4.0 - PURE SIMPLICITY
+// ═══════════════════════════════════════════════════════════════════════════════
+//
+// DEEP REFLECTION:
+// ════════════════════════
+// v2: +2.00%, 46% WR ✅ (Simple mean reversion)
+// v3: -1.50%, 23% WR ❌ (Added trend filter = WORSE)
+// Ultimate: -0.46%, 31% WR ❌ (5 factors = WORSE)
+//
+// LESSON: EVERY ADDED FILTER REDUCED PERFORMANCE.
+// The market is already priced in. More filters = more lag = missing entries.
+//
+// v4 STRATEGY: MAXIMUM SIMPLICITY
+// ════════════════════════
+// - RSI oversold/overbought ONLY.
+// - No trend filter. No volume. No candle patterns. NOTHING ELSE.
+// - Let the math speak.
+//
+// ═══════════════════════════════════════════════════════════════════════════════
+
+//@version=5
+strategy("Quantum Maker v4 [Pure]", shorttitle="Q_Maker4", overlay=true, initial_capital=200, default_qty_type=strategy.percent_of_equity, default_qty_value=100, commission_type=strategy.commission.percent, commission_value=0, slippage=0, max_bars_back=1000)
+
+// ═══════════════════════════════════════════════════════════════════════════════
+// ⚙️ INPUTS
+// ═══════════════════════════════════════════════════════════════════════════════
+
+rsi_len     = input.int(7, "RSI Length")
+rsi_ob      = input.int(75, "Overbought")
+rsi_os      = input.int(25, "Oversold")
+
+tp_pct      = input.float(0.25, "Target Profit %")
+sl_pct      = input.float(0.15, "Stop Loss %")
+
+// ═══════════════════════════════════════════════════════════════════════════════
+// 📊 INDICATOR
+// ═══════════════════════════════════════════════════════════════════════════════
+
+rsi = ta.rsi(close, rsi_len)
+
+// ═══════════════════════════════════════════════════════════════════════════════
+// 🎯 SIGNALS - PURE SIMPLICITY
+// ═══════════════════════════════════════════════════════════════════════════════
+
+// OVERSOLD -> BUY (Expect bounce)
+buy_signal = rsi < rsi_os and rsi > rsi[1]  // RSI oversold AND turning up
+
+// OVERBOUGHT -> SELL (Expect drop)
+sell_signal = rsi > rsi_ob and rsi < rsi[1]  // RSI overbought AND turning down
+
+// ═══════════════════════════════════════════════════════════════════════════════
+// 🔫 EXECUTION
+// ═══════════════════════════════════════════════════════════════════════════════
+
+if buy_signal and strategy.position_size == 0
+    strategy.entry("Pure Long", strategy.long)
+    strategy.exit("TP/SL", "Pure Long", limit=close*(1+tp_pct/100), stop=close*(1-sl_pct/100))
+
+if sell_signal and strategy.position_size == 0
+    strategy.entry("Pure Short", strategy.short)
+    strategy.exit("TP/SL", "Pure Short", limit=close*(1-tp_pct/100), stop=close*(1+sl_pct/100))
+
+// ═══════════════════════════════════════════════════════════════════════════════
+// 📟 DASHBOARD
+// ═══════════════════════════════════════════════════════════════════════════════
+
+if barstate.islast
+    var table dash = table.new(position.top_right, 2, 6, bgcolor=color.new(color.black, 20))
+    table.cell(dash, 0, 0, "🎯 QUANTUM PURE v4", text_color=color.lime)
+    
+    table.cell(dash, 0, 1, "RSI", text_color=color.white)
+    r_col = rsi < rsi_os ? color.lime : (rsi > rsi_ob ? color.red : color.gray)
+    table.cell(dash, 1, 1, str.tostring(rsi, "#.1"), text_color=r_col)
+
+    table.cell(dash, 0, 2, "Signal", text_color=color.white)
+    sig_txt = buy_signal ? "🟢 BUY" : (sell_signal ? "🔴 SELL" : "⚪ WAIT")
+    sig_col = buy_signal ? color.lime : (sell_signal ? color.red : color.gray)
+    table.cell(dash, 1, 2, sig_txt, text_color=sig_col)
+    
+    wr = strategy.wintrades / strategy.closedtrades * 100
+    table.cell(dash, 0, 4, "Win Rate", text_color=color.white)
+    table.cell(dash, 1, 4, str.tostring(wr, "#.1") + "%", text_color=wr > 50 ? color.lime : color.yellow)
+    
+    table.cell(dash, 0, 5, "Net PnL", text_color=color.white)
+    pnl = strategy.netprofit
+    table.cell(dash, 1, 5, str.tostring(pnl, "#.2"), text_color=pnl > 0 ? color.lime : color.red)
+
+plotshape(buy_signal, "Buy", shape.triangleup, location.belowbar, color.lime, size=size.small)
+plotshape(sell_signal, "Sell", shape.triangledown, location.abovebar, color.red, size=size.small)

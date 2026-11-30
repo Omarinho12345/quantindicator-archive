@@ -1,0 +1,140 @@
+// ═══════════════════════════════════════════════════════════════════════════════
+// QUANTUM MAKER v1.0 - ZERO FEE LIMIT ORDER STRATEGY
+// ═══════════════════════════════════════════════════════════════════════════════
+//
+// THE BREAKTHROUGH INSIGHT:
+// ════════════════════════
+// Every strategy failed because of 0.04% TAKER fees (0.08% round trip).
+// On 1m with x100 leverage, this fee eats ALL profit.
+//
+// THE SOLUTION:
+// ════════════════════════
+// Use ONLY LIMIT ORDERS to become a MAKER, not a TAKER.
+// - Taker Fee: -0.04% (You Pay)
+// - Maker Fee: +0.01% (You Earn) on many exchanges
+// - Net Swing: 0.05% saved per order = 0.10% saved per round trip!
+//
+// THE STRATEGY:
+// ════════════════════════
+// 1. Identify the FAIR VALUE (VWAP or EMA).
+// 2. Place LIMIT BUY below Fair Value (Discount).
+// 3. Place LIMIT SELL above Fair Value (Premium).
+// 4. If filled, exit at the opposite extreme.
+// 5. Use ATR-based distance to ensure fills happen in volatile moments.
+//
+// THIS IS HOW MARKET MAKERS PROFIT.
+// They provide liquidity, collect rebates, and scalp the spread.
+//
+// ═══════════════════════════════════════════════════════════════════════════════
+
+//@version=5
+strategy("Quantum Maker v1 [Zero Fee]", shorttitle="Q_Maker", overlay=true, initial_capital=200, default_qty_type=strategy.percent_of_equity, default_qty_value=100, commission_type=strategy.commission.percent, commission_value=0, slippage=0, max_bars_back=1000)
+
+// ═══════════════════════════════════════════════════════════════════════════════
+// ⚙️ INPUTS
+// ═══════════════════════════════════════════════════════════════════════════════
+
+// FAIR VALUE
+fv_type     = input.string("VWAP", "Fair Value", options=["VWAP", "EMA"])
+ema_len     = input.int(20, "EMA Length (if EMA selected)")
+
+// ORDER PLACEMENT (Distance from Fair Value)
+entry_dist  = input.float(0.15, "Entry Distance % from FV", step=0.01)
+// ^ How far below/above FV to place limit orders
+
+// TAKE PROFIT (Distance from Entry)
+tp_dist     = input.float(0.25, "Target Profit % from Entry", step=0.01)
+
+// TIMEOUT (Cancel unfilled orders)
+timeout_bars = input.int(5, "Order Timeout (Bars)")
+
+// ═══════════════════════════════════════════════════════════════════════════════
+// 📊 FAIR VALUE CALCULATION
+// ═══════════════════════════════════════════════════════════════════════════════
+
+fair_value = fv_type == "VWAP" ? ta.vwap(close) : ta.ema(close, ema_len)
+
+// ═══════════════════════════════════════════════════════════════════════════════
+// 🎯 LIMIT ORDER LEVELS
+// ═══════════════════════════════════════════════════════════════════════════════
+
+// BUY LIMIT: Below Fair Value (Wait for Discount)
+buy_limit_price = fair_value * (1 - entry_dist / 100)
+
+// SELL LIMIT: Above Fair Value (Wait for Premium)
+sell_limit_price = fair_value * (1 + entry_dist / 100)
+
+// TAKE PROFIT LEVELS
+long_tp = buy_limit_price * (1 + tp_dist / 100)
+short_tp = sell_limit_price * (1 - tp_dist / 100)
+
+// STOP LOSS = Beyond the Fair Value (Structure Broken)
+long_sl = fair_value * (1 - entry_dist * 2 / 100)  // Double distance
+short_sl = fair_value * (1 + entry_dist * 2 / 100)
+
+// ═══════════════════════════════════════════════════════════════════════════════
+// 🔄 ORDER STATE MACHINE
+// ═══════════════════════════════════════════════════════════════════════════════
+
+var int bars_since_order = 0
+var bool order_pending = false
+
+// ENTRY LOGIC: Place Limit Orders when Flat
+if strategy.position_size == 0 and not order_pending
+    // Place Both Limit Orders (Like a Grid)
+    strategy.entry("Maker Buy", strategy.long, limit=buy_limit_price)
+    strategy.entry("Maker Sell", strategy.short, limit=sell_limit_price)
+    order_pending := true
+    bars_since_order := 0
+
+// TRACK PENDING
+if order_pending
+    bars_since_order += 1
+    
+    // Timeout: Cancel if not filled
+    if bars_since_order >= timeout_bars
+        strategy.cancel("Maker Buy")
+        strategy.cancel("Maker Sell")
+        order_pending := false
+
+// IF FILLED: Set Exit
+if strategy.position_size > 0 // Long Filled
+    strategy.exit("Long TP/SL", "Maker Buy", limit=long_tp, stop=long_sl)
+    strategy.cancel("Maker Sell") // Cancel the other side
+    order_pending := false
+
+if strategy.position_size < 0 // Short Filled
+    strategy.exit("Short TP/SL", "Maker Sell", limit=short_tp, stop=short_sl)
+    strategy.cancel("Maker Buy") // Cancel the other side
+    order_pending := false
+
+// ═══════════════════════════════════════════════════════════════════════════════
+// 📟 DASHBOARD
+// ═══════════════════════════════════════════════════════════════════════════════
+
+// Plot Fair Value and Order Levels
+plot(fair_value, "Fair Value", color=color.yellow, linewidth=2)
+plot(buy_limit_price, "Buy Limit", color=color.new(color.lime, 50), style=plot.style_circles)
+plot(sell_limit_price, "Sell Limit", color=color.new(color.red, 50), style=plot.style_circles)
+
+if barstate.islast
+    var table dash = table.new(position.top_right, 2, 7, bgcolor=color.new(color.black, 20))
+    table.cell(dash, 0, 0, "💰 QUANTUM MAKER", text_color=color.lime)
+    
+    table.cell(dash, 0, 1, "Fair Value", text_color=color.white)
+    table.cell(dash, 1, 1, str.tostring(fair_value, "#.2"), text_color=color.yellow)
+
+    table.cell(dash, 0, 2, "Buy @ (Limit)", text_color=color.white)
+    table.cell(dash, 1, 2, str.tostring(buy_limit_price, "#.2"), text_color=color.lime)
+
+    table.cell(dash, 0, 3, "Sell @ (Limit)", text_color=color.white)
+    table.cell(dash, 1, 3, str.tostring(sell_limit_price, "#.2"), text_color=color.red)
+    
+    // Stats
+    wr = strategy.wintrades / strategy.closedtrades * 100
+    table.cell(dash, 0, 5, "Win Rate", text_color=color.white)
+    table.cell(dash, 1, 5, str.tostring(wr, "#.1") + "%", text_color=wr > 50 ? color.lime : color.yellow)
+    
+    table.cell(dash, 0, 6, "Net PnL", text_color=color.white)
+    pnl = strategy.netprofit
+    table.cell(dash, 1, 6, str.tostring(pnl, "#.2"), text_color=pnl > 0 ? color.lime : color.red)

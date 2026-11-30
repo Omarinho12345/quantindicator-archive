@@ -1,0 +1,96 @@
+// ═══════════════════════════════════════════════════════════════════════════════
+// QUANTUM 5M v1.0 - OPTIMIZED FOR 5-MINUTE TIMEFRAME
+// ═══════════════════════════════════════════════════════════════════════════════
+//
+// REFLECTION:
+// ════════════════════════
+// 1m timeframe = Too noisy. All strategies failed.
+// 5m timeframe = Less noise, larger moves, fee becomes negligible.
+//
+// STRATEGY FOR 5M:
+// ════════════════════════
+// - Wider TP/SL (5m moves are bigger than 1m)
+// - Mean reversion with confirmation
+// - Simple logic (complexity failed on 1m)
+//
+// ═══════════════════════════════════════════════════════════════════════════════
+
+//@version=5
+strategy("Quantum 5M v1 [Scalper]", shorttitle="Q_5M", overlay=true, initial_capital=200, default_qty_type=strategy.percent_of_equity, default_qty_value=100, commission_type=strategy.commission.percent, commission_value=0.04, slippage=1, max_bars_back=1000)
+
+// NOTE: Using REAL fees (0.04%) because 5m moves are large enough to absorb them.
+
+// ═══════════════════════════════════════════════════════════════════════════════
+// ⚙️ INPUTS
+// ═══════════════════════════════════════════════════════════════════════════════
+
+// 5M OPTIMIZED PARAMETERS
+ema_len     = input.int(20, "Fair Value EMA")
+rsi_len     = input.int(14, "RSI Length")
+rsi_ob      = input.int(70, "RSI Overbought")
+rsi_os      = input.int(30, "RSI Oversold")
+
+// WIDER TP/SL FOR 5M (Larger moves, more room to breathe)
+tp_pct      = input.float(0.50, "Target Profit %", step=0.05)
+sl_pct      = input.float(0.30, "Stop Loss %", step=0.05)
+
+// ═══════════════════════════════════════════════════════════════════════════════
+// 📊 INDICATORS
+// ═══════════════════════════════════════════════════════════════════════════════
+
+ema = ta.ema(close, ema_len)
+rsi = ta.rsi(close, rsi_len)
+
+// Distance from EMA
+dist = (close - ema) / ema * 100
+
+// ═══════════════════════════════════════════════════════════════════════════════
+// 🎯 SIGNALS - CONFLUENCE (EMA + RSI)
+// ═══════════════════════════════════════════════════════════════════════════════
+
+// BUY: Price below EMA (discount) + RSI oversold + Green candle (momentum shift)
+buy_signal = dist < -0.10 and rsi < rsi_os and close > open
+
+// SELL: Price above EMA (premium) + RSI overbought + Red candle (momentum shift)
+sell_signal = dist > 0.10 and rsi > rsi_ob and close < open
+
+// ═══════════════════════════════════════════════════════════════════════════════
+// 🔫 EXECUTION
+// ═══════════════════════════════════════════════════════════════════════════════
+
+if buy_signal and strategy.position_size == 0
+    strategy.entry("5M Long", strategy.long)
+    strategy.exit("TP/SL", "5M Long", limit=close*(1+tp_pct/100), stop=close*(1-sl_pct/100))
+
+if sell_signal and strategy.position_size == 0
+    strategy.entry("5M Short", strategy.short)
+    strategy.exit("TP/SL", "5M Short", limit=close*(1-tp_pct/100), stop=close*(1+sl_pct/100))
+
+// ═══════════════════════════════════════════════════════════════════════════════
+// 📟 DASHBOARD
+// ═══════════════════════════════════════════════════════════════════════════════
+
+plot(ema, "EMA", color=color.yellow, linewidth=2)
+
+if barstate.islast
+    var table dash = table.new(position.top_right, 2, 6, bgcolor=color.new(color.black, 20))
+    table.cell(dash, 0, 0, "⏱️ QUANTUM 5M", text_color=color.lime)
+    
+    table.cell(dash, 0, 1, "RSI", text_color=color.white)
+    r_col = rsi < rsi_os ? color.lime : (rsi > rsi_ob ? color.red : color.gray)
+    table.cell(dash, 1, 1, str.tostring(rsi, "#.0"), text_color=r_col)
+
+    table.cell(dash, 0, 2, "EMA Dist", text_color=color.white)
+    d_col = dist < 0 ? color.lime : color.red
+    table.cell(dash, 1, 2, str.tostring(dist, "#.2") + "%", text_color=d_col)
+    
+    wr = strategy.wintrades / strategy.closedtrades * 100
+    table.cell(dash, 0, 4, "Win Rate", text_color=color.white)
+    table.cell(dash, 1, 4, str.tostring(wr, "#.1") + "%", text_color=wr > 50 ? color.lime : color.yellow)
+    
+    table.cell(dash, 0, 5, "Net PnL", text_color=color.white)
+    pnl = strategy.netprofit
+    table.cell(dash, 1, 5, str.tostring(pnl, "#.2"), text_color=pnl > 0 ? color.lime : color.red)
+
+plotshape(buy_signal, "Buy", shape.triangleup, location.belowbar, color.lime, size=size.small)
+plotshape(sell_signal, "Sell", shape.triangledown, location.abovebar, color.red, size=size.small)

@@ -1,0 +1,107 @@
+// ═══════════════════════════════════════════════════════════════════════════════
+// QUANTUM SNIPER v29.0 - THE 100x SCALP (TIGHT STOP)
+// ═══════════════════════════════════════════════════════════════════════════════
+//
+// DIAGNOSIS: v28 had 1.0% Stop which = 100% Loss on x100 Lev.
+// FIX: Tightened Stop to 0.20% (User Requirement).
+// MATH: 
+// - Stop (0.20%) * 100 = 20% Equity Loss per trade. (Survivable).
+// - Target (0.20%) * 100 = 20% Equity Gain per trade.
+// - Ratio: 1:1.
+//
+// ═══════════════════════════════════════════════════════════════════════════════
+
+//@version=5
+strategy("Quantum Sniper v29 [100x Safe]", shorttitle="QS29", overlay=true, initial_capital=200, default_qty_type=strategy.percent_of_equity, default_qty_value=10000, commission_type=strategy.commission.percent, commission_value=0.04, slippage=0, max_bars_back=5000)
+
+// ═══════════════════════════════════════════════════════════════════════════════
+// ⚙️ INPUTS
+// ═══════════════════════════════════════════════════════════════════════════════
+
+// 1. TREND FILTER
+htf_tf       = input.timeframe("5", "Trend Timeframe")
+adx_len      = input.int(14, "ADX Length")
+adx_min      = input.int(30, "Min ADX (Strong Trend)") 
+
+// 2. ENTRY TRIGGER
+rsi_len      = input.int(7, "Fast RSI Length") 
+rsi_buy      = input.int(30, "RSI Buy Zone")   
+rsi_sell     = input.int(70, "RSI Sell Zone")  
+
+// 3. RISK MANAGEMENT (x100 Constraint)
+tp_pct       = input.float(0.20, "Target Profit %") // 0.20% Chart = 20% Equity
+sl_pct       = input.float(0.20, "Safety Stop %")   // 0.20% Chart = 20% Equity (Max Allowed)
+
+// ═══════════════════════════════════════════════════════════════════════════════
+// 🧠 LOGIC MATRIX
+// ═══════════════════════════════════════════════════════════════════════════════
+
+// 1. TREND STRENGTH (ADX) - 5m
+dirmov(len) =>
+    up = ta.change(high)
+    down = -ta.change(low)
+    plusDM = na(up) ? na : (up > down and up > 0 ? up : 0)
+    minusDM = na(down) ? na : (down > up and down > 0 ? down : 0)
+    truerange = ta.rma(ta.tr, len)
+    plus = fixnan(100 * ta.rma(plusDM, len) / truerange)
+    minus = fixnan(100 * ta.rma(minusDM, len) / truerange)
+    [plus, minus]
+[diplus, diminus] = request.security(syminfo.tickerid, htf_tf, dirmov(adx_len))
+sum = diplus + diminus
+adx_raw = 100 * ta.rma(math.abs(diplus - diminus) / (sum == 0 ? 1 : sum), adx_len)
+adx_5m = request.security(syminfo.tickerid, htf_tf, adx_raw)
+
+// 2. TREND DIRECTION - 5m
+ema_5m = request.security(syminfo.tickerid, htf_tf, ta.ema(close, 200))
+c5 = request.security(syminfo.tickerid, htf_tf, close)
+is_uptrend   = c5 > ema_5m
+is_downtrend = c5 < ema_5m
+
+// 3. MOMENTUM (RSI) - 1m
+rsi = ta.rsi(close, rsi_len)
+
+// ═══════════════════════════════════════════════════════════════════════════════
+// 🚦 SIGNALS
+// ═══════════════════════════════════════════════════════════════════════════════
+
+// LONG
+setup_long = adx_5m > adx_min and is_uptrend and rsi < rsi_buy
+
+// SHORT
+setup_short = adx_5m > adx_min and is_downtrend and rsi > rsi_sell
+
+// ═══════════════════════════════════════════════════════════════════════════════
+// 🔫 EXECUTION
+// ═══════════════════════════════════════════════════════════════════════════════
+
+if setup_long and strategy.position_size == 0
+    strategy.entry("QS29 Buy", strategy.long)
+    strategy.exit("TP/SL", "QS29 Buy", limit=close * (1 + tp_pct/100), stop=close * (1 - sl_pct/100))
+
+if setup_short and strategy.position_size == 0
+    strategy.entry("QS29 Sell", strategy.short)
+    strategy.exit("TP/SL", "QS29 Sell", limit=close * (1 - tp_pct/100), stop=close * (1 + sl_pct/100))
+
+// ═══════════════════════════════════════════════════════════════════════════════
+// 📟 DASHBOARD
+// ═══════════════════════════════════════════════════════════════════════════════
+if barstate.islast
+    var table dash = table.new(position.top_right, 2, 7, bgcolor=color.new(color.black, 20))
+    table.cell(dash, 0, 0, "🚑 QS29 100x SCALP", text_color=color.lime)
+    
+    table.cell(dash, 0, 1, "R:R Ratio", text_color=color.white)
+    table.cell(dash, 1, 1, "1:1", text_color=color.gold)
+
+    table.cell(dash, 0, 2, "Chart Risk", text_color=color.white)
+    table.cell(dash, 1, 2, "0.20%", text_color=color.red)
+    
+    table.cell(dash, 0, 3, "Equity Risk", text_color=color.white)
+    table.cell(dash, 1, 3, "~20%", text_color=color.orange)
+
+    table.cell(dash, 0, 4, "Win Rate", text_color=color.white)
+    wr = strategy.wintrades / strategy.closedtrades * 100
+    table.cell(dash, 1, 4, str.tostring(wr, "#.1") + "%", text_color=wr > 60 ? color.lime : color.yellow)
+    
+    table.cell(dash, 0, 5, "Net PnL", text_color=color.white)
+    pnl = strategy.netprofit
+    table.cell(dash, 1, 5, str.tostring(pnl, "#.2"), text_color=pnl > 0 ? color.lime : color.red)

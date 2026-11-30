@@ -1,0 +1,151 @@
+// ═══════════════════════════════════════════════════════════════════════════════
+// QUANTUM FLOW v1.0 - ORDER FLOW DELTA (DIVERGENCE)
+// ═══════════════════════════════════════════════════════════════════════════════
+//
+// OBJECTIVE: TRADE LIKE A MARKET MAKER (ORDER FLOW).
+// ENGINE: VOLUME DELTA DIVERGENCE.
+//
+// THE MATH (Approximation):
+// - "Delta" represents Aggressive Buyers vs Aggressive Sellers.
+// - Since we don't have Tick Data in Pine Strategy, we approximate:
+//   Delta = ((Close - Open) / (High - Low)) * Volume
+//
+// THE STRATEGY (DIVERGENCE):
+// 1. BEARISH DIV: Price makes HIGHER HIGH, but Cumulative Delta makes LOWER HIGH.
+//    - Conclusion: Price went up, but buyers are disappearing. (Trap).
+//    - Action: SHORT.
+//
+// 2. BULLISH DIV: Price makes LOWER LOW, but Cumulative Delta makes HIGHER LOW.
+//    - Conclusion: Price went down, but sellers are disappearing. (Absorption).
+//    - Action: LONG.
+//
+// EDGE:
+// - Detecting Reversals BEFORE the candle changes color.
+//
+// ═══════════════════════════════════════════════════════════════════════════════
+
+//@version=5
+strategy("Quantum Flow v1 [Order Flow]", shorttitle="Q_Flow", overlay=true, initial_capital=200, default_qty_type=strategy.percent_of_equity, default_qty_value=100, commission_type=strategy.commission.percent, commission_value=0.04, slippage=1, max_bars_back=1000)
+
+// ═══════════════════════════════════════════════════════════════════════════════
+// ⚙️ INPUTS
+// ═══════════════════════════════════════════════════════════════════════════════
+
+// DELTA SETTINGS
+len         = input.int(14, "Divergence Lookback")
+div_range   = input.int(5, "Pivot Lookback (Left/Right)")
+
+// RISK MANAGEMENT
+tp_pct      = input.float(0.40, "Target Profit %", step=0.05)
+sl_pct      = input.float(0.20, "Stop Loss %", step=0.05)
+
+// ═══════════════════════════════════════════════════════════════════════════════
+// 🌊 CALCULATE DELTA (APPROXIMATION)
+// ═══════════════════════════════════════════════════════════════════════════════
+
+// Intra-bar strength ( -1.0 to 1.0 )
+bar_strength = (high - low) != 0 ? ((close - open) / (high - low)) : 0
+
+// Raw Delta for this bar
+raw_delta = volume * bar_strength
+
+// CVD (Cumulative Volume Delta) - Rolling
+var float cvd = 0.0
+cvd := cvd + raw_delta
+
+// ═══════════════════════════════════════════════════════════════════════════════
+// 🕵️ DIVERGENCE ENGINE
+// ═══════════════════════════════════════════════════════════════════════════════
+
+// We compare Price Pivots vs CVD Pivots
+
+// 1. Find Price Pivots
+ph_price = ta.pivothigh(high, div_range, div_range)
+pl_price = ta.pivotlow(low, div_range, div_range)
+
+// 2. Find CVD values at those moments
+// When a pivot is confirmed (div_range bars later), we capture the value
+// We need to look back 'div_range' bars to get the actual peak value
+val_cvd = cvd[div_range]
+val_price_high = high[div_range]
+val_price_low = low[div_range]
+
+// 3. Track Previous Pivots
+var float last_ph_price = na
+var float last_ph_cvd = na
+var float last_pl_price = na
+var float last_pl_cvd = na
+
+// Bearish Divergence Check
+bear_div = false
+if not na(ph_price)
+    // Check Divergence
+    if not na(last_ph_price)
+        // Price Higher High AND CVD Lower High
+        if val_price_high > last_ph_price and val_cvd < last_ph_cvd
+            bear_div := true
+    
+    // Update Memory
+    last_ph_price := val_price_high
+    last_ph_cvd := val_cvd
+
+// Bullish Divergence Check
+bull_div = false
+if not na(pl_price)
+    // Check Divergence
+    if not na(last_pl_price)
+        // Price Lower Low AND CVD Higher Low
+        if val_price_low < last_pl_price and val_cvd > last_pl_cvd
+            bull_div := true
+            
+    // Update Memory
+    last_pl_price := val_price_low
+    last_pl_cvd := val_cvd
+
+// ═══════════════════════════════════════════════════════════════════════════════
+// 🔫 EXECUTION
+// ═══════════════════════════════════════════════════════════════════════════════
+
+// Signals happen 'div_range' bars after the peak (confirmation lag)
+// This is unavoidable with pivots, but safer.
+
+if bull_div and strategy.position_size == 0
+    strategy.entry("Flow Long", strategy.long)
+    strategy.exit("TP/SL", "Flow Long", limit=close*(1+tp_pct/100), stop=close*(1-sl_pct/100))
+
+if bear_div and strategy.position_size == 0
+    strategy.entry("Flow Short", strategy.short)
+    strategy.exit("TP/SL", "Flow Short", limit=close*(1-tp_pct/100), stop=close*(1+sl_pct/100))
+
+// ═══════════════════════════════════════════════════════════════════════════════
+// 📟 DASHBOARD
+// ═══════════════════════════════════════════════════════════════════════════════
+
+// Plot CVD line (Hidden/Background context)
+// plot(cvd, "Cumulative Volume Delta", color=color.new(color.purple, 50))
+
+if barstate.islast
+    var table dash = table.new(position.top_right, 2, 7, bgcolor=color.new(color.black, 20))
+    table.cell(dash, 0, 0, "🌊 QUANTUM FLOW", text_color=color.lime)
+    
+    table.cell(dash, 0, 1, "Raw Delta", text_color=color.white)
+    d_col = raw_delta > 0 ? color.lime : color.red
+    table.cell(dash, 1, 1, str.tostring(raw_delta, "#.0"), text_color=d_col)
+
+    table.cell(dash, 0, 2, "Last Divergence", text_color=color.white)
+    div_txt = bear_div ? "BEARISH" : (bull_div ? "BULLISH" : "NONE")
+    div_col = bear_div ? color.red : (bull_div ? color.lime : color.gray)
+    table.cell(dash, 1, 2, div_txt, text_color=div_col)
+
+    // Stats
+    wr = strategy.wintrades / strategy.closedtrades * 100
+    table.cell(dash, 0, 4, "Win Rate", text_color=color.white)
+    table.cell(dash, 1, 4, str.tostring(wr, "#.1") + "%", text_color=wr > 50 ? color.lime : color.yellow)
+    
+    table.cell(dash, 0, 5, "Net PnL", text_color=color.white)
+    pnl = strategy.netprofit
+    table.cell(dash, 1, 5, str.tostring(pnl, "#.2"), text_color=pnl > 0 ? color.lime : color.red)
+
+// Markers
+plotshape(bull_div, "Flow Buy", shape.triangleup, location.belowbar, color.lime, size=size.small, text="DIV")
+plotshape(bear_div, "Flow Sell", shape.triangledown, location.abovebar, color.red, size=size.small, text="DIV")

@@ -1,0 +1,293 @@
+// ═══════════════════════════════════════════════════════════════════════════════
+// EUR/USD QUANTUM ENTROPY v45.0 - Smart Aggression
+// ═══════════════════════════════════════════════════════════════════════════════
+//
+// SMART AGGRESSION:
+// 1. VOLUME BOOSTER (Confidence 55%):
+//    - We lower the ML barrier to 55% (from 60/75).
+//    - This acts as a massive funnel for trades. "If the ML is even slightly sure, we look."
+//
+// 2. QUALITY GUARD (RSI Velocity):
+//    - To protect against the lower confidence, we check MOMENTUM.
+//    - We don't just check RSI value, we check ACCELERATION.
+//    - Long: RSI > RSI[1] + 1.0 (Momentum is rising fast).
+//    - Short: RSI < RSI[1] - 1.0 (Momentum is falling fast).
+//    - This filters out the "Drift" signals and catches the "Explosions".
+//
+// 3. UNSHACKLED RISK:
+//    - Removed the v44 Breakeven logic (It suffocated winners).
+//    - Restored v43-style 1.0 ATR Trailing.
+//
+// ═══════════════════════════════════════════════════════════════════════════════
+
+//@version=5
+strategy("Quantum Entropy v45.0 [Smart Aggression]", shorttitle="QE45_EURUSD", overlay=true, pyramiding=0, default_qty_type=strategy.percent_of_equity, default_qty_value=100, initial_capital=10000, commission_type=strategy.commission.percent, commission_value=0.0, slippage=1, max_bars_back=2000)
+
+// ═══════════════════════════════════════════════════════════════════════════════
+// ⚙️ INPUTS
+// ═══════════════════════════════════════════════════════════════════════════════
+
+// ML SETTINGS
+g1 = "══ SMOOTHED ML CORE ══"
+neighbors_count = input.int(8, "Neighbor Count (k)", minval=1, maxval=100, group=g1)
+max_bars = input.int(2000, "Training History", minval=100, maxval=5000, group=g1)
+conf_threshold = input.int(55, "Confidence Threshold %", minval=50, maxval=100, group=g1) // AGGRESSIVE (55)
+z_lookback = input.int(100, "Z-Score Lookback", minval=20, group=g1)
+smooth_len = input.int(3, "Feature Smoothing (SMA)", minval=1, group=g1)
+
+// FILTERS
+g2 = "══ DYNAMIC FILTERS ══"
+persistence_len = input.int(2, "Signal Persistence (Bars)", minval=1, group=g2)
+use_vol_floor = input.bool(true, "Use Volatility Floor", group=g2)
+vol_floor_len = input.int(100, "Vol Floor Lookback", minval=20, group=g2)
+use_rsi_filter = input.bool(true, "Use RSI Regime Filter", group=g2)
+use_garch = input.bool(true, "Use GARCH Volatility", group=g2)
+adx_threshold = input.int(15, "ADX Threshold (Base)", minval=1, group=g2)
+rsi_vel_threshold = input.float(1.0, "RSI Velocity Req", step=0.1, group=g2) // NEW
+
+// EUR/USD SPECIFIC
+g_forex = "══ WINDOW & VWAP ══"
+use_time_filter = input.bool(true, "Use Widened Window", group=g_forex)
+trade_session = input.session("0700-2000", "Trade Session (UTC)", group=g_forex)
+use_vwap_filter = input.bool(true, "Use VWAP Direction", group=g_forex)
+
+// RISK MANAGEMENT
+g3 = "══ RISK (UNSHACKLED) ══"
+atr_len = input.int(14, "ATR Length", group=g3)
+sl_mult = input.float(1.5, "Stop Loss (ATR)", step=0.1, group=g3)
+trail_act_mult = input.float(1.0, "Trail Activation (ATR)", step=0.1, group=g3)
+trail_off_mult = input.float(0.5, "Trail Offset (ATR)", step=0.1, group=g3)
+max_duration = input.int(72, "Max Duration (Bars)", minval=1, group=g3)
+
+// ═══════════════════════════════════════════════════════════════════════════════
+// 📐 FOREX LOGIC
+// ═══════════════════════════════════════════════════════════════════════════════
+
+// 1. Time Window
+is_in_session = not na(time(timeframe.period, trade_session, "UTC"))
+is_active_time = use_time_filter ? is_in_session : true
+
+// 2. VWAP
+t = time("1D")
+var float vwap_sum = 0.0
+var float vol_sum = 0.0
+if t != t[1]
+    vwap_sum := 0.0
+    vol_sum := 0.0
+vwap_sum += close * volume
+vol_sum += volume
+vwap_val = vwap_sum / vol_sum
+
+vwap_long = not use_vwap_filter or close > vwap_val
+vwap_short = not use_vwap_filter or close < vwap_val
+
+// ═══════════════════════════════════════════════════════════════════════════════
+// 📐 SMOOTHED FEATURE ENGINEERING
+// ═══════════════════════════════════════════════════════════════════════════════
+
+get_z_score(src, len) =>
+    avg = ta.sma(src, len)
+    std = ta.stdev(src, len)
+    std != 0 ? (src - avg) / std : 0
+
+rsi = ta.rsi(close, 14)
+z_rsi = get_z_score(rsi, z_lookback)
+f1 = ta.sma(z_rsi, smooth_len)
+
+slope = close - close[1]
+z_slope = get_z_score(slope, z_lookback)
+f2 = ta.sma(z_slope, smooth_len)
+
+atr = ta.atr(14)
+z_atr = get_z_score(atr, z_lookback)
+f3 = ta.sma(z_atr, smooth_len)
+
+// ═══════════════════════════════════════════════════════════════════════════════
+// 🌋 GARCH(1,1) & RSI VELOCITY
+// ═══════════════════════════════════════════════════════════════════════════════
+
+garch_alpha = 0.15
+garch_beta = 0.80
+ret = math.log(close / close[1])
+ret_sq = math.pow(ret, 2)
+
+var float garch_var = 0.0
+var float long_run_var = 0.0
+variance_100 = ta.variance(ret, 100)
+
+if bar_index == 100
+    long_run_var := variance_100
+    garch_var := long_run_var
+
+omega = (1.0 - garch_alpha - garch_beta) * long_run_var
+garch_var := omega + garch_alpha * ret_sq + garch_beta * nz(garch_var[1], long_run_var)
+
+garch_vol = math.sqrt(garch_var)
+vol_expanding = garch_vol > garch_vol[1]
+vol_high = garch_vol > ta.sma(garch_vol, 50)
+garch_ok = use_garch ? (vol_expanding or vol_high) : true
+
+// RSI VELOCITY (The Quality Guard)
+// We want RSI to be moving in our direction, not flat
+rsi_upspeed = rsi > (rsi[1] + rsi_vel_threshold)
+rsi_downspeed = rsi < (rsi[1] - rsi_vel_threshold)
+
+[diplus, diminus, adx_val] = ta.dmi(14, 14)
+adx_shield_ok = adx_val > adx_threshold
+
+// ═══════════════════════════════════════════════════════════════════════════════
+// 🤖 WEIGHTED k-NN
+// ═══════════════════════════════════════════════════════════════════════════════
+
+get_dist(i) =>
+    d = 0.0
+    d += math.log(1 + math.abs(f1 - f1[i]))
+    d += math.log(1 + math.abs(f2 - f2[i]))
+    d += math.log(1 + math.abs(f3 - f3[i]))
+    d
+
+get_weight(dist) =>
+    w = 1.0 - (math.pow(dist, 2) / (math.pow(dist, 2) + 1.0))
+    math.max(0, w)
+
+var float prediction = 0.0
+var float confidence = 0.0
+
+if barstate.isconfirmed
+    var float[] distances = array.new_float(0)
+    var int[] indices = array.new_int(0)
+    array.clear(distances)
+    array.clear(indices)
+    
+    for i = 1 to math.min(bar_index, max_bars)
+        dist = get_dist(i)
+        if array.size(distances) < neighbors_count
+            array.push(distances, dist)
+            array.push(indices, i)
+        else
+            max_dist = array.max(distances)
+            if dist < max_dist
+                idx = array.indexof(distances, max_dist)
+                array.set(distances, idx, dist)
+                array.set(indices, idx, i)
+    
+    bullish_weight = 0.0
+    bearish_weight = 0.0
+    total_weight = 0.0
+    
+    for i = 0 to array.size(indices) - 1
+        idx = array.get(indices, i)
+        dist = array.get(distances, i)
+        weight = get_weight(dist)
+        if idx > 4
+            p_start = close[idx]
+            p_end = close[idx - 4]
+            if p_end > p_start
+                bullish_weight += weight
+            else
+                bearish_weight += weight
+            total_weight += weight
+            
+    if total_weight > 0
+        bull_prob = bullish_weight / total_weight
+        bear_prob = bearish_weight / total_weight
+        prediction := bull_prob > bear_prob ? 1.0 : -1.0
+        confidence := math.max(bull_prob, bear_prob) * 100
+    else
+        confidence := 0.0
+
+// ═══════════════════════════════════════════════════════════════════════════════
+// 🚦 SIGNAL GENERATION (SMART AGGRESSION)
+// ═══════════════════════════════════════════════════════════════════════════════
+
+ml_bull = prediction > 0 and confidence >= conf_threshold
+ml_bear = prediction < 0 and confidence >= conf_threshold
+
+persistent_bull = true
+persistent_bear = true
+for i = 0 to persistence_len - 1
+    if prediction[i] <= 0
+        persistent_bull := false
+    if prediction[i] >= 0
+        persistent_bear := false
+
+avg_atr = ta.sma(atr, vol_floor_len)
+vol_floor_ok = use_vol_floor ? (atr > avg_atr) : true
+rsi_long_ok = use_rsi_filter ? (rsi < 70) : true
+rsi_short_ok = use_rsi_filter ? (rsi > 30) : true
+
+common_ok = garch_ok and vol_floor_ok and is_active_time and adx_shield_ok
+
+// ADDING RSI VELOCITY REQUIREMENT
+long_signal = ml_bull and persistent_bull and rsi_long_ok and vwap_long and common_ok and rsi_upspeed
+short_signal = ml_bear and persistent_bear and rsi_short_ok and vwap_short and common_ok and rsi_downspeed
+
+// ═══════════════════════════════════════════════════════════════════════════════
+// 🛡️ EXITS (UNSHACKLED)
+// ═══════════════════════════════════════════════════════════════════════════════
+
+if long_signal and strategy.position_size == 0
+    // SL = 1.5 ATR
+    sl_price = close - atr * sl_mult
+    
+    // Trail Activation - 1.0 ATR
+    act_price = close + atr * trail_act_mult
+    offset_ticks = (atr * trail_off_mult) / syminfo.mintick
+    
+    strategy.entry("Long", strategy.long)
+    strategy.exit("Exit Long", "Long", stop=sl_price, trail_price=act_price, trail_offset=offset_ticks)
+
+if short_signal and strategy.position_size == 0
+    // SL = 1.5 ATR
+    sl_price = close + atr * sl_mult
+    
+    // Trail Activation - 1.0 ATR
+    act_price = close - atr * trail_act_mult
+    offset_ticks = (atr * trail_off_mult) / syminfo.mintick
+    
+    strategy.entry("Short", strategy.short)
+    strategy.exit("Exit Short", "Short", stop=sl_price, trail_price=act_price, trail_offset=offset_ticks)
+
+// Zombie Kill
+if strategy.opentrades > 0
+    entry_bar_idx = strategy.opentrades.entry_bar_index(strategy.opentrades - 1)
+    duration = bar_index - entry_bar_idx
+    if duration > max_duration
+        strategy.close_all(comment="Zombie Kill")
+
+// ═══════════════════════════════════════════════════════════════════════════════
+// 📊 VISUALIZATION
+// ═══════════════════════════════════════════════════════════════════════════════
+
+// Session Background
+bgcolor(is_active_time ? color.new(color.blue, 95) : na)
+
+// VWAP
+plot(use_vwap_filter ? vwap_val : na, "VWAP", color=color.new(color.orange, 50))
+
+if barstate.islast
+    var table dash = table.new(position.top_right, 2, 10, bgcolor=color.new(color.black, 20))
+    table.cell(dash, 0, 0, "⚛️ QE v45.0 [SMART AGG]", text_color=color.white)
+    
+    table.cell(dash, 0, 1, "Session Status", text_color=color.white)
+    win_txt = is_active_time ? "ACTIVE" : "CLOSED"
+    win_col = is_active_time ? color.lime : color.red
+    table.cell(dash, 1, 1, win_txt, text_color=win_col)
+    
+    table.cell(dash, 0, 2, "RSI Velocity", text_color=color.white)
+    rsi_stat = rsi_upspeed ? "ACCEL UP" : rsi_downspeed ? "ACCEL DOWN" : "FLAT"
+    rsi_col = rsi_upspeed ? color.lime : rsi_downspeed ? color.red : color.gray
+    table.cell(dash, 1, 2, rsi_stat, text_color=rsi_col)
+    
+    table.cell(dash, 0, 3, "Req. Conf.", text_color=color.white)
+    table.cell(dash, 1, 3, str.tostring(conf_threshold) + "%", text_color=color.yellow)
+    
+    table.cell(dash, 0, 4, "Current Conf.", text_color=color.white)
+    table.cell(dash, 1, 4, str.tostring(confidence, "#.1") + "%", text_color=confidence > conf_threshold ? color.lime : color.red)
+
+    wr = strategy.wintrades / strategy.closedtrades * 100
+    table.cell(dash, 0, 8, "Win Rate", text_color=color.white)
+    table.cell(dash, 1, 8, str.tostring(wr, "#.1") + "%", text_color=wr > 50 ? color.lime : color.red)
+
+plotshape(long_signal, "Buy", shape.triangleup, location.belowbar, color.lime, size=size.small, text="QE45")
+plotshape(short_signal, "Sell", shape.triangledown, location.abovebar, color.red, size=size.small, text="QE45")

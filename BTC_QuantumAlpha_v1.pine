@@ -1,0 +1,175 @@
+// ═══════════════════════════════════════════════════════════════════════════════
+// QUANTUM ALPHA v1.0 - MULTI-FACTOR QUANT MODEL
+// ═══════════════════════════════════════════════════════════════════════════════
+//
+// OBJECTIVE: USE "MAX CAPACITY" INSTITUTIONAL LOGIC.
+// ENGINE: MULTI-FACTOR COMPOSITE SCORING (ALPHA SCORE).
+//
+// THE PHILOSOPHY:
+// - Single indicators fail. Confluence works.
+// - We grade the market on 4 Independent Factors.
+//
+// THE FACTORS:
+// 1. MOMENTUM (30%): RSI Velocity and Regime.
+// 2. TREND (30%): EMA Alignment and ADX Strength.
+// 3. VOLUME (20%): Relative Volume Intensity.
+// 4. VOLATILITY (20%): ATR Expansion (Squeeze/Break).
+//
+// THE STRATEGY:
+// - Calculate "Alpha Score" (0 to 100).
+// - IF Score > 85 -> STRONG BUY (All systems green).
+// - IF Score < 15 -> STRONG SELL (All systems red).
+//
+// RISK:
+// - High Win Rate setup due to extreme filtering.
+//
+// ═══════════════════════════════════════════════════════════════════════════════
+
+//@version=5
+strategy("Quantum Alpha v1 [Quant Model]", shorttitle="Q_Alpha", overlay=true, initial_capital=200, default_qty_type=strategy.percent_of_equity, default_qty_value=100, commission_type=strategy.commission.percent, commission_value=0.04, slippage=1, max_bars_back=1000)
+
+// ═══════════════════════════════════════════════════════════════════════════════
+// ⚙️ INPUTS
+// ═══════════════════════════════════════════════════════════════════════════════
+
+// THRESHOLDS
+buy_thresh  = input.int(85, "Buy Score Threshold (0-100)")
+sell_thresh = input.int(15, "Sell Score Threshold (0-100)")
+
+// RISK MANAGEMENT
+tp_pct      = input.float(0.40, "Target Profit %", step=0.05)
+sl_pct      = input.float(0.20, "Stop Loss %", step=0.05)
+
+// ═══════════════════════════════════════════════════════════════════════════════
+// 🧮 FACTOR CALCULATIONS
+// ═══════════════════════════════════════════════════════════════════════════════
+
+// --- FACTOR 1: MOMENTUM (0-100) ---
+// RSI + RSI Velocity
+rsi = ta.rsi(close, 14)
+rsi_vel = rsi - rsi[1]
+// Normalize: RSI > 50 is bullish. Velocity > 0 is bullish.
+f1_mom = 50 // Start neutral
+if rsi > 55 
+    f1_mom := f1_mom + 15
+if rsi > 65
+    f1_mom := f1_mom + 10
+if rsi < 45
+    f1_mom := f1_mom - 15
+if rsi < 35
+    f1_mom := f1_mom - 10
+// Velocity Bonus
+if rsi_vel > 2
+    f1_mom := f1_mom + 10
+if rsi_vel < -2
+    f1_mom := f1_mom - 10
+// Clamp
+f1_mom := math.max(math.min(f1_mom, 100), 0)
+
+
+// --- FACTOR 2: TREND (0-100) ---
+// EMA 50 + ADX
+ema_50 = ta.ema(close, 50)
+[di_plus, di_minus, adx] = ta.dmi(14, 14)
+f2_trend = 50
+if close > ema_50
+    f2_trend := f2_trend + 20
+else
+    f2_trend := f2_trend - 20
+// ADX Strength Validation
+if adx > 25
+    if di_plus > di_minus
+        f2_trend := f2_trend + 20
+    else
+        f2_trend := f2_trend - 20
+f2_trend := math.max(math.min(f2_trend, 100), 0)
+
+
+// --- FACTOR 3: VOLUME (0-100) ---
+// Relative Volume (RVOL)
+avg_vol = ta.sma(volume, 50)
+rvol = volume / avg_vol
+f3_vol = 50
+// High Volume confirms direction
+if rvol > 1.5
+    if close > open
+        f3_vol := 80
+    else
+        f3_vol := 20
+else if rvol > 3.0 // Climax
+    if close > open
+        f3_vol := 100
+    else
+        f3_vol := 0
+// Low volume pushes to neutral
+f3_vol := math.max(math.min(f3_vol, 100), 0)
+
+
+// --- FACTOR 4: VOLATILITY (0-100) ---
+// ATR Expansion vs Contraction
+atr = ta.atr(14)
+atr_sma = ta.sma(atr, 20)
+f4_vola = 50
+if atr > atr_sma // Expanding Volatility (Good for breakouts)
+    // Favors the current candle color
+    if close > open
+        f4_vola := 70
+    else
+        f4_vola := 30
+else
+    // Compressing - Neutral
+    f4_vola := 50
+f4_vola := math.max(math.min(f4_vola, 100), 0)
+
+// ═══════════════════════════════════════════════════════════════════════════════
+// ⚖️ COMPOSITE ALPHA SCORE
+// ═══════════════════════════════════════════════════════════════════════════════
+
+// Weights: Mom 30%, Trend 30%, Vol 20%, Vola 20%
+alpha_score = (f1_mom * 0.30) + (f2_trend * 0.30) + (f3_vol * 0.20) + (f4_vola * 0.20)
+
+// ═══════════════════════════════════════════════════════════════════════════════
+// 🚦 SIGNALS
+// ═══════════════════════════════════════════════════════════════════════════════
+
+// Buy when Score is consistently High
+buy_signal = alpha_score >= buy_thresh
+sell_signal = alpha_score <= sell_thresh
+
+// ═══════════════════════════════════════════════════════════════════════════════
+// 🔫 EXECUTION
+// ═══════════════════════════════════════════════════════════════════════════════
+
+if buy_signal and strategy.position_size == 0
+    strategy.entry("Alpha Long", strategy.long)
+    strategy.exit("TP/SL", "Alpha Long", limit=close*(1+tp_pct/100), stop=close*(1-sl_pct/100))
+
+if sell_signal and strategy.position_size == 0
+    strategy.entry("Alpha Short", strategy.short)
+    strategy.exit("TP/SL", "Alpha Short", limit=close*(1-tp_pct/100), stop=close*(1+sl_pct/100))
+
+// ═══════════════════════════════════════════════════════════════════════════════
+// 📟 DASHBOARD
+// ═══════════════════════════════════════════════════════════════════════════════
+
+if barstate.islast
+    var table dash = table.new(position.top_right, 2, 7, bgcolor=color.new(color.black, 20))
+    table.cell(dash, 0, 0, "💎 QUANTUM ALPHA", text_color=color.lime)
+    
+    table.cell(dash, 0, 1, "Alpha Score", text_color=color.white)
+    s_col = alpha_score > 70 ? color.lime : (alpha_score < 30 ? color.red : color.yellow)
+    table.cell(dash, 1, 1, str.tostring(alpha_score, "#.1"), text_color=s_col)
+
+    table.cell(dash, 0, 2, "Factor Breakdown", text_color=color.white)
+    // Show compact trend
+    fact_txt = "M:" + str.tostring(f1_mom, "#") + " T:" + str.tostring(f2_trend, "#") + " V:" + str.tostring(f3_vol, "#")
+    table.cell(dash, 1, 2, fact_txt, text_color=color.gray)
+    
+    // Stats
+    wr = strategy.wintrades / strategy.closedtrades * 100
+    table.cell(dash, 0, 4, "Win Rate", text_color=color.white)
+    table.cell(dash, 1, 4, str.tostring(wr, "#.1") + "%", text_color=wr > 50 ? color.lime : color.yellow)
+    
+    table.cell(dash, 0, 5, "Net PnL", text_color=color.white)
+    pnl = strategy.netprofit
+    table.cell(dash, 1, 5, str.tostring(pnl, "#.2"), text_color=pnl > 0 ? color.lime : color.red)

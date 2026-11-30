@@ -1,0 +1,184 @@
+// ═══════════════════════════════════════════════════════════════════════════════
+// QUANTUM OPTIMIZATION v1.0 - SELF-ADAPTING PARAMETERS
+// ═══════════════════════════════════════════════════════════════════════════════
+//
+// OBJECTIVE: FIND THE "MATH" THAT IS WORKING *RIGHT NOW*.
+//
+// THE PROBLEM:
+// - Fixed Startgies (e.g., Target 0.5%, Stop 0.2%) fail when volatility changes.
+// - Sometimes the market gives 1.0%, sometimes only 0.1%.
+//
+// THE SOLUTION: LIVE OPTIMIZATION.
+// - On every bar, we SIMULATE trades over the last 300 bars.
+// - We test 3 configurations:
+//   1. SCALP: Tight (TP 0.3% / SL 0.15%)
+//   2. SWING: Wide  (TP 0.6% / SL 0.30%)
+//   3. SNIPER: Balanced (TP 0.4% / SL 0.20%)
+//
+// - We calculate which profile had the Best PnL in recent history.
+// - WE TRADE THAT PROFILE.
+//
+// ═══════════════════════════════════════════════════════════════════════════════
+
+//@version=5
+strategy("Quantum Optimization v1 [Adaptive]", shorttitle="Q_Opt", overlay=true, initial_capital=200, default_qty_type=strategy.percent_of_equity, default_qty_value=100, commission_type=strategy.commission.percent, commission_value=0.04, slippage=1, max_bars_back=1000)
+
+// ═══════════════════════════════════════════════════════════════════════════════
+// ⚙️ SEARCH SPACE
+// ═══════════════════════════════════════════════════════════════════════════════
+
+// CANDIDATE 1: SCALP (High Frequency)
+tp1 = 0.30, sl1 = 0.15
+
+// CANDIDATE 2: SWING (Trend Riding)
+tp2 = 0.60, sl2 = 0.30
+
+// CANDIDATE 3: SNIPER (Balanced)
+tp3 = 0.45, sl3 = 0.25
+
+// LOOKBACK FOR OPTIMIZATION
+opt_lookback = input.int(200, "Optimization Lookback Bars")
+
+// TREND FILTER
+ema_len = 50
+
+// ═══════════════════════════════════════════════════════════════════════════════
+// 🧠 SIMULATION ENGINE
+// ═══════════════════════════════════════════════════════════════════════════════
+
+// Function to simulate PnL for a given TP/SL over recent history
+// signal_type: 1=Long, -1=Short
+get_pnl(tp, sl, len) =>
+    float pnl = 0.0
+    int trades = 0
+    // We scan backwards
+    for i = 1 to len
+        // Signal: Simple EMA Trend + Candle Color
+        trend = close[i] > ta.ema(close, ema_len)[i] ? 1 : -1
+        candle = close[i] > open[i] ? 1 : -1
+        
+        // Sim Long
+        if trend == 1 and candle == 1
+            entry_p = close[i]
+            // Look forward to see result (Approximate)
+            win = false
+            loss = false
+            for j = 1 to 20 // Check next 20 bars for outcome
+                if i-j >= 0
+                    high_next = high[i-j]
+                    low_next = low[i-j]
+                    
+                    if low_next < entry_p * (1 - sl/100)
+                        loss := true
+                        break
+                    if high_next > entry_p * (1 + tp/100)
+                        win := true
+                        break
+            
+            if win
+                pnl := pnl + tp - 0.08 // Fee adjusted
+            else if loss
+                pnl := pnl - sl - 0.08
+        
+        // Sim Short
+        if trend == -1 and candle == -1
+            entry_p = close[i]
+             // Look forward
+            win = false
+            loss = false
+            for j = 1 to 20 
+                if i-j >= 0
+                    high_next = high[i-j]
+                    low_next = low[i-j]
+                    
+                    if high_next > entry_p * (1 + sl/100)
+                        loss := true
+                        break
+                    if low_next < entry_p * (1 - tp/100)
+                        win := true
+                        break
+            
+            if win
+                pnl := pnl + tp - 0.08
+            else if loss
+                pnl := pnl - sl - 0.08
+                
+    pnl
+
+// ═══════════════════════════════════════════════════════════════════════════════
+// 🤖 LIVE OPTIMIZER
+// ═══════════════════════════════════════════════════════════════════════════════
+
+// Only run optimization once per bar closure
+var float best_tp = 0.40
+var float best_sl = 0.20
+var string current_mode = "SNIPER"
+
+if barstate.isconfirmed
+    pnl1 = get_pnl(tp1, sl1, opt_lookback)
+    pnl2 = get_pnl(tp2, sl2, opt_lookback)
+    pnl3 = get_pnl(tp3, sl3, opt_lookback)
+    
+    // Select Best
+    max_pnl = math.max(pnl1, math.max(pnl2, pnl3))
+    
+    // Threshold: Only trade if the best strategy is actually PROFITABLE
+    if max_pnl > 0
+        if pnl1 == max_pnl
+            best_tp := tp1
+            best_sl := sl1
+            current_mode := "SCALP (0.3/0.15)"
+        else if pnl2 == max_pnl
+            best_tp := tp2
+            best_sl := sl2
+            current_mode := "SWING (0.6/0.3)"
+        else
+            best_tp := tp3
+            best_sl := sl3
+            current_mode := "SNIPER (0.45/0.25)"
+    else
+        current_mode := "DO NOT TRADE (Market Bad)"
+        best_tp := 0.0 // Disable
+
+// ═══════════════════════════════════════════════════════════════════════════════
+// 🚦 EXECUTION
+// ═══════════════════════════════════════════════════════════════════════════════
+
+// Signal Logic (Consistent with Simulation)
+ema_val = ta.ema(close, ema_len)
+long_cond = close > ema_val and close > open and best_tp > 0
+short_cond = close < ema_val and close < open and best_tp > 0
+
+if long_cond and strategy.position_size == 0
+    strategy.entry("Auto Long", strategy.long)
+    strategy.exit("TP/SL", "Auto Long", limit=close*(1+best_tp/100), stop=close*(1-best_sl/100))
+
+if short_cond and strategy.position_size == 0
+    strategy.entry("Auto Short", strategy.short)
+    strategy.exit("TP/SL", "Auto Short", limit=close*(1-best_tp/100), stop=close*(1+best_sl/100))
+
+// ═══════════════════════════════════════════════════════════════════════════════
+// 📟 DASHBOARD
+// ═══════════════════════════════════════════════════════════════════════════════
+
+if barstate.islast
+    var table dash = table.new(position.top_right, 2, 6, bgcolor=color.new(color.black, 20))
+    table.cell(dash, 0, 0, "🧬 QUANTUM ADAPTIVE", text_color=color.lime)
+    
+    table.cell(dash, 0, 1, "Mode", text_color=color.white)
+    col = current_mode == "DO NOT TRADE (Market Bad)" ? color.red : color.lime
+    table.cell(dash, 1, 1, current_mode, text_color=col)
+    
+    table.cell(dash, 0, 2, "Current TP", text_color=color.white)
+    table.cell(dash, 1, 2, str.tostring(best_tp) + "%", text_color=color.aqua)
+
+    table.cell(dash, 0, 3, "Current SL", text_color=color.white)
+    table.cell(dash, 1, 3, str.tostring(best_sl) + "%", text_color=color.orange)
+    
+    wr = strategy.wintrades / strategy.closedtrades * 100
+    table.cell(dash, 0, 4, "Win Rate", text_color=color.white)
+    table.cell(dash, 1, 4, str.tostring(wr, "#.1") + "%", text_color=wr > 50 ? color.lime : color.yellow)
+    
+    table.cell(dash, 0, 5, "Net PnL", text_color=color.white)
+    pnl = strategy.netprofit
+    table.cell(dash, 1, 5, str.tostring(pnl, "#.2"), text_color=pnl > 0 ? color.lime : color.red)

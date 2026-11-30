@@ -1,0 +1,128 @@
+// ═══════════════════════════════════════════════════════════════════════════════
+// QUANTUM KALMAN v1.0 - MISSILE GUIDANCE MATH
+// ═══════════════════════════════════════════════════════════════════════════════
+//
+// OBJECTIVE: USE "MAX ABILITY" MATH.
+// ENGINE: KALMAN FILTER (Recursive State Estimator).
+//
+// THE MATH:
+// - Used in GPS and Missile Guidance to estimate "True Location" from noisy sensors.
+// - In Trading: Estimates "True Price" from noisy 1m candles.
+// - LAG: Extremely low compared to EMAs (Moving Averages).
+//
+// STRATEGY:
+// 1. Calculate Kalman Filter (K) of Close Price.
+// 2. ENTRY: Price Crosses Kalman Filter (Trend Change).
+// 3. FILTER: Velocity (Price Change) must be expanding.
+// 4. EXIT: Reversion or Take Profit.
+//
+// ═══════════════════════════════════════════════════════════════════════════════
+
+//@version=5
+strategy("Quantum Kalman v1 [Guidance]", shorttitle="Q_Kalman", overlay=true, initial_capital=200, default_qty_type=strategy.percent_of_equity, default_qty_value=100, commission_type=strategy.commission.percent, commission_value=0.04, slippage=1, max_bars_back=1000)
+
+// ═══════════════════════════════════════════════════════════════════════════════
+// ⚙️ INPUTS
+// ═══════════════════════════════════════════════════════════════════════════════
+
+// KALMAN PARAMETERS
+gain_k      = input.float(0.7, "Kalman Gain (K)", minval=0.01, maxval=0.99, step=0.05)
+// ^ High K = Fast (follows price), Low K = Smooth (filters noise)
+
+// RISK MANAGEMENT
+tp_mult     = input.float(1.5, "Target (ATR Multiplier)")
+sl_mult     = input.float(1.0, "Stop (ATR Multiplier)")
+atr_len     = 14
+
+// ═══════════════════════════════════════════════════════════════════════════════
+// ⚛️ KALMAN FILTER CALCULATION
+// ═══════════════════════════════════════════════════════════════════════════════
+
+// We use a simplified 1-D Kalman Filter for Price
+// State: x = current price estimate
+// P = estimated error covariance
+// K = Kalman Gain
+
+var float k_est = na      // Estimate (The Filtered Price)
+var float k_err = 1.0     // Error Estimate
+
+if bar_index == 0
+    k_est := close
+    k_err := 1.0
+else
+    // 1. Measurement Update
+    // K = Error / (Error + Measurement Noise)
+    // We approximate optimal K using the 'gain_k' input as a "sharpness" tuner
+    // But let's do a recursive smoothing similar to KF
+    
+    // Prediction Step (Assume price stays same)
+    k_pred = k_est 
+    
+    // Update Step
+    // k_est = k_pred + K * (Measurement - k_pred)
+    k_est := k_pred + gain_k * (close - k_pred)
+
+plot(k_est, "Kalman Filter", color=color.rgb(0, 255, 255, 0), linewidth=2)
+
+// ═══════════════════════════════════════════════════════════════════════════════
+// 🚦 SIGNALS (CROSSOVER LOGIC)
+// ═══════════════════════════════════════════════════════════════════════════════
+
+// Long: Price crosses OVER Kalman (Momentum shifting Up)
+cross_up = ta.crossover(close, k_est)
+
+// Short: Price crosses UNDER Kalman (Momentum shifting Down)
+cross_down = ta.crossunder(close, k_est)
+
+// FILTER: VELOCITY CHECK
+// We only want to enter if the move has "Energy"
+velocity = math.abs(close - close[1])
+min_velocity = ta.atr(14) * 0.2 // Move must be at least 20% of ATR
+valid_vel = velocity > min_velocity
+
+// ═══════════════════════════════════════════════════════════════════════════════
+// 🔫 EXECUTION
+// ═══════════════════════════════════════════════════════════════════════════════
+
+atr = ta.atr(atr_len)
+
+if cross_up and valid_vel and strategy.position_size == 0
+    strategy.entry("K-Long", strategy.long)
+    // Dynamic ATR Stops/Targets
+    stop_p = low - (atr * sl_mult)
+    target_p = close + (atr * tp_mult)
+    strategy.exit("TP/SL", "K-Long", limit=target_p, stop=stop_p)
+
+if cross_down and valid_vel and strategy.position_size == 0
+    strategy.entry("K-Short", strategy.short)
+    // Dynamic ATR Stops/Targets
+    stop_p = high + (atr * sl_mult)
+    target_p = close - (atr * tp_mult)
+    strategy.exit("TP/SL", "K-Short", limit=target_p, stop=stop_p)
+
+// ═══════════════════════════════════════════════════════════════════════════════
+// 📟 DASHBOARD
+// ═══════════════════════════════════════════════════════════════════════════════
+
+if barstate.islast
+    var table dash = table.new(position.top_right, 2, 7, bgcolor=color.new(color.black, 20))
+    table.cell(dash, 0, 0, "🚀 QUANTUM KALMAN", text_color=color.lime)
+    
+    table.cell(dash, 0, 1, "Filter Value", text_color=color.white)
+    table.cell(dash, 1, 1, str.tostring(k_est, "#.2"), text_color=color.aqua)
+
+    table.cell(dash, 0, 2, "Velocity Check", text_color=color.white)
+    table.cell(dash, 1, 2, valid_vel ? "PASS" : "LOW ENERGY", text_color=valid_vel ? color.lime : color.gray)
+    
+    // Stats
+    wr = strategy.wintrades / strategy.closedtrades * 100
+    table.cell(dash, 0, 4, "Win Rate", text_color=color.white)
+    table.cell(dash, 1, 4, str.tostring(wr, "#.1") + "%", text_color=wr > 50 ? color.lime : color.yellow)
+    
+    table.cell(dash, 0, 5, "Net PnL", text_color=color.white)
+    pnl = strategy.netprofit
+    table.cell(dash, 1, 5, str.tostring(pnl, "#.2"), text_color=pnl > 0 ? color.lime : color.red)
+    
+// Visuals
+plotshape(cross_up and valid_vel, "K-Buy", shape.labelup, location.belowbar, color.lime, text="K", textcolor=color.white)
+plotshape(cross_down and valid_vel, "K-Sell", shape.labeldown, location.abovebar, color.red, text="K", textcolor=color.white)

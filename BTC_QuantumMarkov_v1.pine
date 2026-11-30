@@ -1,0 +1,144 @@
+// ═══════════════════════════════════════════════════════════════════════════════
+// QUANTUM MARKOV v1.0 - PURE PROBABILITY (CHAIN ANALYSIS)
+// ═══════════════════════════════════════════════════════════════════════════════
+//
+// OBJECTIVE: "TRADING IS MATH".
+// ENGINE: 3rd-Order Markov Chain.
+//
+// THE LOGIC:
+// 1. We observe the current state: The sequence of the last 3 candles.
+//    (e.g., Green, Red, Green).
+// 2. We calculate the "Conditional Probability":
+//    "Given the last 3 candles were G-R-G, what is the % chance the NEXT is Green?"
+// 3. We scan the last 2,000 bars of history to find the answer.
+// 4. THE TRADE: If historical probability > 70% -> WE EXECUTE.
+//
+// NO INDICATORS. Only Historical Probability Patterns.
+// This is "Counting Cards" for the Candle Deck.
+//
+// ═══════════════════════════════════════════════════════════════════════════════
+
+//@version=5
+strategy("Quantum Markov v1 [Probability]", shorttitle="QM_Markov", overlay=true, initial_capital=200, default_qty_type=strategy.percent_of_equity, default_qty_value=100, commission_type=strategy.commission.percent, commission_value=0.04, slippage=1, max_bars_back=4000)
+
+// ═══════════════════════════════════════════════════════════════════════════════
+// ⚙️ INPUTS (THE MATH)
+// ═══════════════════════════════════════════════════════════════════════════════
+
+// 1. PROBABILITY THRESHOLD
+win_prob_req    = input.int(65, "Min Probability %", minval=51)
+// ^ If history says 65% chance of Green, we buy.
+
+// 2. LOOKBACK (Sample Size)
+max_bars        = input.int(3000, "Historical Sample Size")
+
+// 3. RISK MANAGEMENT
+tp_mult         = input.float(0.50, "Target Profit %", step=0.05)
+sl_mult         = input.float(0.25, "Stop Loss %", step=0.05)
+
+// ═══════════════════════════════════════════════════════════════════════════════
+// 🧮 MARKOV ENGINE
+// ═══════════════════════════════════════════════════════════════════════════════
+
+// 1. Encode Candles (1 = Green, 0 = Red)
+is_green = close > open ? 1 : 0
+
+// 2. Build the Current Pattern (State)
+// 3rd Order Chain: Needs last 3 bars.
+// Code: 4*C3 + 2*C2 + 1*C1 (Binary to Integer)
+// Pattern ID ranges from 0 to 7 (8 possible states)
+current_pattern = (is_green[2] * 4) + (is_green[1] * 2) + is_green[0]
+
+// 3. Scan History & Count Outcomes
+// We need to count:
+// - How many times did this pattern occur? (Total)
+// - How many times was the NEXT candle Green? (Wins)
+
+var int[] pattern_counts = array.new_int(8, 0)      // Total occurrences
+var int[] pattern_wins = array.new_int(8, 0)        // Next was Green
+var float[] pattern_probs = array.new_float(8, 0.5) // Probability
+
+// We update the stats on every confirmed bar
+move_was_green = close[1] > open[1] ? 1 : 0
+prev_g3 = close[4] > open[4] ? 1 : 0
+prev_g2 = close[3] > open[3] ? 1 : 0
+prev_g1 = close[2] > open[2] ? 1 : 0
+prev_pattern = (prev_g3 * 4) + (prev_g2 * 2) + prev_g1
+
+if barstate.isconfirmed
+    // Update the stats for the pattern that just finished
+    // We increment the count for the pattern seen 1 bar ago
+    // And add a win if the *just closed* bar was green
+    old_count = array.get(pattern_counts, prev_pattern)
+    old_wins = array.get(pattern_wins, prev_pattern)
+    
+    new_count = old_count + 1
+    new_wins = old_wins + move_was_green
+    
+    array.set(pattern_counts, prev_pattern, new_count)
+    array.set(pattern_wins, prev_pattern, new_wins)
+    
+    // Update Probability
+    if new_count > 0
+        prob = float(new_wins) / float(new_count) * 100.0
+        array.set(pattern_probs, prev_pattern, prob)
+
+// 4. Get Probability for CURRENT Setup
+// We look at the pattern forming NOW [2], [1], [0] to predict NEXT
+curr_prob_green = array.get(pattern_probs, current_pattern)
+curr_prob_red = 100.0 - curr_prob_green
+
+// ═══════════════════════════════════════════════════════════════════════════════
+// 🚦 SIGNALS
+// ═══════════════════════════════════════════════════════════════════════════════
+
+// Simple: If Math > Threshold -> Bet.
+long_signal = curr_prob_green >= win_prob_req
+short_signal = curr_prob_red >= win_prob_req
+
+// ═══════════════════════════════════════════════════════════════════════════════
+// 🔫 EXECUTION
+// ═══════════════════════════════════════════════════════════════════════════════
+
+if long_signal and strategy.position_size == 0
+    strategy.entry("Prob Buy", strategy.long)
+    strategy.exit("TP/SL", "Prob Buy", limit=close * (1 + tp_mult/100), stop=close * (1 - sl_mult/100))
+
+if short_signal and strategy.position_size == 0
+    strategy.entry("Prob Sell", strategy.short)
+    strategy.exit("TP/SL", "Prob Sell", limit=close * (1 - tp_mult/100), stop=close * (1 + sl_mult/100))
+
+// ═══════════════════════════════════════════════════════════════════════════════
+// 📟 DASHBOARD
+// ═══════════════════════════════════════════════════════════════════════════════
+
+if barstate.islast
+    var table dash = table.new(position.top_right, 2, 8, bgcolor=color.new(color.black, 20))
+    table.cell(dash, 0, 0, "🎲 QUANTUM MARKOV", text_color=color.lime)
+    
+    // Decode Pattern to Text (e.g., G-R-G)
+    p_txt = (is_green[2]==1?"G":"R") + "-" + (is_green[1]==1?"G":"R") + "-" + (is_green[0]==1?"G":"R")
+    table.cell(dash, 0, 1, "Pattern", text_color=color.white)
+    table.cell(dash, 1, 1, p_txt, text_color=color.yellow)
+
+    table.cell(dash, 0, 2, "Samples", text_color=color.white)
+    pattern_n = array.get(pattern_counts, current_pattern)
+    table.cell(dash, 1, 2, str.tostring(pattern_n), text_color=color.white)
+
+    table.cell(dash, 0, 3, "Green Prob", text_color=color.white)
+    table.cell(dash, 1, 3, str.tostring(curr_prob_green, "#.1") + "%", text_color=curr_prob_green > 50 ? color.lime : color.red)
+    
+    table.cell(dash, 0, 4, "Red Prob", text_color=color.white)
+    table.cell(dash, 1, 4, str.tostring(curr_prob_red, "#.1") + "%", text_color=curr_prob_red > 50 ? color.red : color.lime)
+
+    wr = strategy.wintrades / strategy.closedtrades * 100
+    table.cell(dash, 0, 5, "Win Rate", text_color=color.white)
+    table.cell(dash, 1, 5, str.tostring(wr, "#.1") + "%", text_color=wr > 50 ? color.lime : color.yellow)
+    
+    table.cell(dash, 0, 6, "Net PnL", text_color=color.white)
+    pnl = strategy.netprofit
+    table.cell(dash, 1, 6, str.tostring(pnl, "#.2"), text_color=pnl > 0 ? color.lime : color.red)
+
+// Visualization
+plotchar(long_signal, "Buy Prob", "B", location.belowbar, color.lime)
+plotchar(short_signal, "Sell Prob", "S", location.abovebar, color.red)

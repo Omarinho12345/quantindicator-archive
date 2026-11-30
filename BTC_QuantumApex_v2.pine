@@ -1,0 +1,119 @@
+// ═══════════════════════════════════════════════════════════════════════════════
+// QUANTUM APEX v2.0 - VOLUME CLIMAX SNIPER
+// ═══════════════════════════════════════════════════════════════════════════════
+//
+// "MAX ABILITY" FINAL CONVERGENCE:
+// ══════════════════════════════
+// v1 (Infinity) failed because it only looked at Price. 
+// Price can "walk the bands" forever in a trend.
+//
+// THE v2 BREAKTHROUGH: VOLUME CLIMAX
+// ════════════════════════════════════
+// 1. CAPITULATION: A true bottom happens when the last sellers give up (Volume Spike).
+// 2. THE RULE: We ONLY enter if RSI(2) < 10 AND Volume > 1.5x Average.
+// 3. THE TREND: We only enter in direction of the 1H Macro Trend.
+//
+// This is designed for x100 leverage where you NEED the instant bounce.
+//
+// ═══════════════════════════════════════════════════════════════════════════════
+
+//@version=5
+strategy("Quantum Apex v2 [Capitulation]", shorttitle="Q_Apex2", overlay=true, initial_capital=200, default_qty_type=strategy.percent_of_equity, default_qty_value=100, commission_type=strategy.commission.percent, commission_value=0.04, slippage=1, max_bars_back=2000)
+
+// ═══════════════════════════════════════════════════════════════════════════════
+// ⚙️ INPUTS
+// ═══════════════════════════════════════════════════════════════════════════════
+
+trend_len = input.int(200, "1H Trend Filter")
+rsi_len   = input.int(2, "RSI Speed")
+vol_mult  = input.float(1.5, "Volume Climax Mult", step=0.1)
+
+// Thresholds
+buy_rsi  = input.int(10, "RSI Oversold Level")
+sell_rsi = input.int(90, "RSI Overbought Level")
+
+// Risk Protocol
+tp_pct    = input.float(0.40, "Target Profit %")
+sl_pct    = input.float(0.20, "Initial Stop %")
+be_trig   = input.float(0.15, "Break-Even Trigger %")
+
+// ═══════════════════════════════════════════════════════════════════════════════
+// 📊 CALCULATION
+// ═══════════════════════════════════════════════════════════════════════════════
+
+// Macro Trend (1H)
+h1_ema = request.security(syminfo.tickerid, "60", ta.ema(close, trend_len))
+is_uptrend = close > h1_ema
+is_downtrend = close < h1_ema
+
+// RSI-2
+rsi_val = ta.rsi(close, rsi_len)
+
+// Volume Climax check
+avg_vol = ta.sma(volume, 20)
+is_climax = volume > avg_vol * vol_mult
+
+// ═══════════════════════════════════════════════════════════════════════════════
+// 🚦 CLIMAX SIGNALS
+// ═══════════════════════════════════════════════════════════════════════════════
+
+bool long_signal  = is_uptrend and rsi_val <= buy_rsi and is_climax and close > open
+bool short_signal = is_downtrend and rsi_val >= sell_rsi and is_climax and close < open
+
+// ═══════════════════════════════════════════════════════════════════════════════
+// 🔫 EXECUTION
+// ═══════════════════════════════════════════════════════════════════════════════
+
+var float entry_p = na
+var float current_sl = na
+
+if long_signal and strategy.position_size == 0
+    entry_p := close
+    current_sl := close * (1 - sl_pct/100)
+    strategy.entry("Apex L", strategy.long)
+
+if short_signal and strategy.position_size == 0
+    entry_p := close
+    current_sl := close * (1 + sl_pct/100)
+    strategy.entry("Apex S", strategy.short)
+
+// SHIELD & TARGET
+if strategy.position_size > 0
+    if high >= entry_p * (1 + be_trig/100)
+        current_sl := entry_p * (1 + 0.01/100)
+    
+    strategy.exit("Exit L", "Apex L", limit=entry_p*(1+tp_pct/100), stop=current_sl)
+
+if strategy.position_size < 0
+    if low <= entry_p * (1 - be_trig/100)
+        current_sl := entry_p * (1 - 0.01/100)
+    
+    strategy.exit("Exit S", "Apex S", limit=entry_p*(1-tp_pct/100), stop=current_sl)
+
+// ═══════════════════════════════════════════════════════════════════════════════
+// 📟 DASHBOARD
+// ═══════════════════════════════════════════════════════════════════════════════
+
+plot(h1_ema, "1H Trend", color=color.new(color.white, 70))
+
+if barstate.islast
+    var table dash = table.new(position.top_right, 2, 7, bgcolor=color.new(color.black, 20))
+    table.cell(dash, 0, 0, "💠 APEX v2 [CLIMAX]", text_color=color.lime)
+    
+    table.cell(dash, 0, 1, "Volume Force", text_color=color.white)
+    table.cell(dash, 1, 1, str.tostring(volume/avg_vol, "#.1") + "x", text_color=is_climax ? color.lime : color.gray)
+
+    table.cell(dash, 0, 2, "Trend 1H", text_color=color.white)
+    table.cell(dash, 1, 2, is_uptrend ? "BULLISH" : "BEARISH", text_color=is_uptrend ? color.lime : color.red)
+    
+    // Stats
+    wr = strategy.wintrades / strategy.closedtrades * 100
+    table.cell(dash, 0, 4, "Win Rate", text_color=color.white)
+    table.cell(dash, 1, 4, str.tostring(wr, "#.1") + "%", text_color=wr > 60 ? color.lime : color.yellow)
+    
+    pnl = strategy.netprofit
+    table.cell(dash, 0, 5, "Net PnL", text_color=color.white)
+    table.cell(dash, 1, 5, str.tostring(pnl, "#.2"), text_color=pnl > 0 ? color.lime : color.red)
+
+plotshape(long_signal, "CLIMAX BUY", shape.triangleup, location.belowbar, color.lime, size=size.small)
+plotshape(short_signal, "CLIMAX SELL", shape.triangledown, location.abovebar, color.red, size=size.small)

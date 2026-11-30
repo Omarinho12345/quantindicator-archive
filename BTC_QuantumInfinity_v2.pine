@@ -1,0 +1,118 @@
+// ═══════════════════════════════════════════════════════════════════════════════
+// QUANTUM INFINITY v2.0 - THE PERFECTED CONVERGENCE
+// ═══════════════════════════════════════════════════════════════════════════════
+//
+// "MAX ABILITY" REFLECTION:
+// ════════════════════════
+// v1 (43% WR) was "Walking the Bands". It bought precisely on the edge, which 
+// is dangerous during strong trends.
+//
+// THE v2 UPGRADE:
+// 1. STATISTICAL EXTREME: Increased BB Mult to 3.0 (The God Boundary).
+// 2. CANDLE CONFIRMATION: Price must hit the level AND we must see a 
+//    reversal candle (Close > Open for Long) before entering.
+// 3. DIRECTIONAL BIAS: Stronger 1H Trend filter.
+// 4. SHIELD OPTIMIZATION: BE Trigger moved to 0.20% to give winners more room.
+//
+// ═══════════════════════════════════════════════════════════════════════════════
+
+//@version=5
+strategy("Quantum Infinity v2 [Perfected]", shorttitle="Q_Inf2", overlay=true, initial_capital=200, default_qty_type=strategy.percent_of_equity, default_qty_value=100, commission_type=strategy.commission.percent, commission_value=0.04, slippage=1, max_bars_back=2000)
+
+// ═══════════════════════════════════════════════════════════════════════════════
+// ⚙️ INPUTS
+// ═══════════════════════════════════════════════════════════════════════════════
+
+ema_trend_len = input.int(200, "1H Trend Filter")
+bb_mult       = input.float(3.0, "BB God Boundary") // Tighter entries
+
+// High Probability RSI
+rsi_len       = input.int(2, "RSI-2 Speed")
+rsi_buy_level = input.int(5, "RSI Deep OS (Buy)") // More extreme
+rsi_sell_level = input.int(95, "RSI Deep OB (Sell)")
+
+// Risk Protocol
+tp_pct      = input.float(0.40, "Target %")
+sl_pct      = input.float(0.25, "Stop %")
+be_trigger  = input.float(0.20, "Shield Trigger %") // More room for winners
+
+// ═══════════════════════════════════════════════════════════════════════════════
+// 📊 ENGINE
+// ═══════════════════════════════════════════════════════════════════════════════
+
+// 1H Trend
+h1_ema = request.security(syminfo.tickerid, "60", ta.ema(close, ema_trend_len))
+is_uptrend = close > h1_ema
+is_downtrend = close < h1_ema
+
+// Volatility
+basis = ta.sma(close, 20)
+std_dev = ta.stdev(close, 20)
+lower_trap = basis - (std_dev * bb_mult)
+upper_trap = basis + (std_dev * bb_mult)
+
+// Momentum
+rsi_val = ta.rsi(close, rsi_len)
+
+// ═══════════════════════════════════════════════════════════════════════════════
+// 🚦 CONFIRMED SIGNALS
+// ═══════════════════════════════════════════════════════════════════════════════
+
+// LONG: Trend Up + Price WAS below Lower Trap + We get a Blue (up) candle
+bool long_setup = is_uptrend and low[1] <= lower_trap[1] and rsi_val[1] <= rsi_buy_level and close > open
+bool short_setup = is_downtrend and high[1] >= upper_trap[1] and rsi_val[1] >= rsi_sell_level and close < open
+
+// ═══════════════════════════════════════════════════════════════════════════════
+// 🔫 EXECUTION
+// ═══════════════════════════════════════════════════════════════════════════════
+
+var float entry_price = na
+var float shield_sl  = na
+
+if long_setup and strategy.position_size == 0
+    entry_price := close
+    shield_sl := close * (1 - sl_pct/100)
+    strategy.entry("Inf Buy", strategy.long)
+
+if short_setup and strategy.position_size == 0
+    entry_price := close
+    shield_sl := close * (1 + sl_pct/100)
+    strategy.entry("Inf Sell", strategy.short)
+
+// SHIELD & EXIT
+if strategy.position_size > 0
+    // Shield Logic
+    if high >= entry_price * (1 + be_trigger/100)
+        shield_sl := entry_price * (1 + 0.02/100)
+    
+    strategy.exit("Exit L", "Inf Buy", limit=entry_price*(1+tp_pct/100), stop=shield_sl)
+
+if strategy.position_size < 0
+    if low <= entry_price * (1 - be_trigger/100)
+        shield_sl := entry_price * (1 - 0.02/100)
+    
+    strategy.exit("Exit S", "Inf Sell", limit=entry_price*(1-tp_pct/100), stop=shield_sl)
+
+// ═══════════════════════════════════════════════════════════════════════════════
+// 📟 DASHBOARD
+// ═══════════════════════════════════════════════════════════════════════════════
+
+plot(h1_ema, "1H EMA", color=color.new(color.white, 70))
+plot(lower_trap, "Lower God", color=color.new(color.lime, 40))
+plot(upper_trap, "Upper God", color=color.new(color.red, 40))
+
+if barstate.islast
+    var table dash = table.new(position.top_right, 2, 8, bgcolor=color.new(color.black, 20))
+    table.cell(dash, 0, 0, "♾️ INFINITY v2.0", text_color=color.lime)
+    
+    table.cell(dash, 0, 1, "Status", text_color=color.white)
+    table.cell(dash, 1, 1, "HUNTING QUALITY", text_color=color.orange)
+
+    // Performance
+    wr = strategy.wintrades / strategy.closedtrades * 100
+    table.cell(dash, 0, 4, "Win Rate", text_color=color.white)
+    table.cell(dash, 1, 4, str.tostring(wr, "#.1") + "%", text_color=wr > 60 ? color.lime : color.yellow)
+    
+    pnl = strategy.netprofit
+    table.cell(dash, 0, 5, "Net PnL", text_color=color.white)
+    table.cell(dash, 1, 5, str.tostring(pnl, "#.2"), text_color=pnl > 0 ? color.lime : color.red)

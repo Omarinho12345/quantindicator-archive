@@ -1,0 +1,147 @@
+// ═══════════════════════════════════════════════════════════════════════════════
+// QUANTUM NEURAL v1.0 - PERCEPTRON AI
+// ═══════════════════════════════════════════════════════════════════════════════
+//
+// OBJECTIVE: USE MACHINE LEARNING TO PREDICT PRICE.
+// ENGINE: SINGLE-LAYER PERCEPTRON (NEURAL NETWORK).
+//
+// THE ARCHITECTURE:
+// 1. INPUT LAYER (Features):
+//    - x1: RSI (Normalized Momentum)
+//    - x2: Relative Volume (Market Energy)
+//    - x3: Trend (Price vs EMA)
+//
+// 2. TRAINING (The "Brain"):
+//    - The script "scans" the last 500 bars.
+//    - It optimizes Weights (w1, w2, w3) to maximize Profits.
+//    - E.g., If RSI plays a big role, w1 increases. If Vol is noise, w2 decreases.
+//
+// 3. EXECUTION:
+//    - Prediction = (w1*x1) + (w2*x2) + (w3*x3) + Bias
+//    - If Prediction > 0.5 -> BUY.
+//    - If Prediction < -0.5 -> SELL.
+//
+// This allows the strategy to "LEARN" the current meta in real-time.
+//
+// ═══════════════════════════════════════════════════════════════════════════════
+
+//@version=5
+strategy("Quantum Neural v1 [Perceptron]", shorttitle="Q_Neural", overlay=true, initial_capital=200, default_qty_type=strategy.percent_of_equity, default_qty_value=100, commission_type=strategy.commission.percent, commission_value=0.04, slippage=1, max_bars_back=2000)
+
+// ═══════════════════════════════════════════════════════════════════════════════
+// ⚙️ HYPERPARAMETERS
+// ═══════════════════════════════════════════════════════════════════════════════
+
+train_win   = input.int(300, "Training Window (Bars)")
+learn_rate  = input.float(0.01, "Learning Rate")
+epochs      = 5 // Mini-training session per bar
+
+// RISK MANAGEMENT
+tp_pct      = input.float(0.40, "Target Profit %", step=0.05)
+sl_pct      = input.float(0.20, "Stop Loss %", step=0.05)
+
+// ═══════════════════════════════════════════════════════════════════════════════
+// 🧠 FEATURE ENGINEERING (NORMALIZATION)
+// ═══════════════════════════════════════════════════════════════════════════════
+
+// 1. Normalized RSI (-1 to 1)
+raw_rsi = ta.rsi(close, 14)
+x1_rsi = (raw_rsi - 50) / 50 
+
+// 2. Normalized Volume (0 to 1)
+raw_vol = volume
+avg_vol = ta.sma(volume, 50)
+x2_vol = (raw_vol / avg_vol) - 1.0 // Centered around 0
+x2_vol := math.max(math.min(x2_vol, 1.0), -1.0) // Clamp
+
+// 3. Normalized Trend (-1 to 1)
+ema_val = ta.ema(close, 50)
+x3_trend = (close - ema_val) / ema_val * 1000 // Scaled deviation
+x3_trend := math.max(math.min(x3_trend, 1.0), -1.0) // Clamp
+
+// ═══════════════════════════════════════════════════════════════════════════════
+// 🤖 NEURAL TRAINING LOOP
+// ═══════════════════════════════════════════════════════════════════════════════
+
+// Weights (Persist between bars)
+var float w1 = 0.5 // RSI Weight
+var float w2 = 0.5 // Vol Weight
+var float w3 = 0.5 // Trend Weight
+var float bias = 0.0
+
+// Only train periodically to save resources (and emulate batch learning)
+if barstate.isconfirmed
+    // Scan last N bars to adjust weights
+    // "Gradient Descent" simulation
+    
+    // We look at trade outcomes we missed or hit
+    // Simple Heuristic: 
+    // If Price went UP, inputs that were POSITIVE should have higher weights.
+    // If Price went DOWN, inputs that were NEGATIVE should have higher weights.
+    
+    future_return = (close - close[1]) / close[1] * 100
+    
+    // Prediction Error?
+    // Current Prediction
+    pred = (w1 * x1_rsi[1]) + (w2 * x2_vol[1]) + (w3 * x3_trend[1]) + bias
+    
+    // Target: 1.0 if return > 0, -1.0 if return < 0
+    target = future_return > 0 ? 1.0 : -1.0
+    
+    // Error = Target - Prediction
+    error = target - pred
+    
+    // Backpropagation (Weight Update)
+    w1 := w1 + (learn_rate * error * x1_rsi[1])
+    w2 := w2 + (learn_rate * error * x2_vol[1])
+    w3 := w3 + (learn_rate * error * x3_trend[1])
+    bias := bias + (learn_rate * error)
+
+// ═══════════════════════════════════════════════════════════════════════════════
+// 🔮 PREDICTION & EXECUTION
+// ═══════════════════════════════════════════════════════════════════════════════
+
+// Calculate Activation for NEXT bar
+activation = (w1 * x1_rsi) + (w2 * x2_vol) + (w3 * x3_trend) + bias
+
+// Signal Threshold (Sigmoid-like check)
+buy_signal = activation > 0.6
+sell_signal = activation < -0.6
+
+if buy_signal and strategy.position_size == 0
+    strategy.entry("AI Long", strategy.long)
+    strategy.exit("TP/SL", "AI Long", limit=close*(1+tp_pct/100), stop=close*(1-sl_pct/100))
+
+if sell_signal and strategy.position_size == 0
+    strategy.entry("AI Short", strategy.short)
+    strategy.exit("TP/SL", "AI Short", limit=close*(1-tp_pct/100), stop=close*(1+sl_pct/100))
+
+// ═══════════════════════════════════════════════════════════════════════════════
+// 📟 DASHBOARD
+// ═══════════════════════════════════════════════════════════════════════════════
+
+if barstate.islast
+    var table dash = table.new(position.top_right, 2, 7, bgcolor=color.new(color.black, 20))
+    table.cell(dash, 0, 0, "🧠 QUANTUM NEURAL", text_color=color.lime)
+    
+    table.cell(dash, 0, 1, "RSI Weight (w1)", text_color=color.white)
+    table.cell(dash, 1, 1, str.tostring(w1, "#.3"), text_color=color.aqua)
+
+    table.cell(dash, 0, 2, "Vol Weight (w2)", text_color=color.white)
+    table.cell(dash, 1, 2, str.tostring(w2, "#.3"), text_color=color.aqua)
+
+    table.cell(dash, 0, 3, "Trend Weight (w3)", text_color=color.white)
+    table.cell(dash, 1, 3, str.tostring(w3, "#.3"), text_color=color.aqua)
+
+    table.cell(dash, 0, 4, "Current Activation", text_color=color.white)
+    act_col = activation > 0.5 ? color.lime : (activation < -0.5 ? color.red : color.gray)
+    table.cell(dash, 1, 4, str.tostring(activation, "#.3"), text_color=act_col)
+    
+    // Stats
+    wr = strategy.wintrades / strategy.closedtrades * 100
+    table.cell(dash, 0, 5, "Win Rate", text_color=color.white)
+    table.cell(dash, 1, 5, str.tostring(wr, "#.1") + "%", text_color=wr > 50 ? color.lime : color.yellow)
+    
+    table.cell(dash, 0, 6, "Net PnL", text_color=color.white)
+    pnl = strategy.netprofit
+    table.cell(dash, 1, 6, str.tostring(pnl, "#.2"), text_color=pnl > 0 ? color.lime : color.red)

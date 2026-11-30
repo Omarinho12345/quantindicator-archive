@@ -1,0 +1,146 @@
+// ═══════════════════════════════════════════════════════════════════════════════
+// QUANTUM HYPERION v1.0 - VOLATILITY SQUEEZE + LIQUIDITY SWEEP
+// ═══════════════════════════════════════════════════════════════════════════════
+//
+// "MAX ABILITY" REFLECTION:
+// ════════════════════════
+// After 40+ failures, the signal is clear: Indicators (RSI/EMA) are too slow.
+// Fees (0.04%) are too heavy for random entries.
+//
+// HYPERION PHILOSOPHY:
+// 1. VOLATILITY SQUEEZE: Markets move from compression to expansion. 
+//    We only trade when the spring is coiled (TTM Squeeze).
+// 2. LIQUIDITY SWEEPS: Banks hunt stops. We identify the "Buy Side" and "Sell Side" 
+//    liquidity levels and wait for a sweep + displacement.
+// 3. BE PROTECTION: At x100 leverage, a 0.2% move is 20%. 
+//    We move to Break-Even immediately after 0.15% profit to lock out risk.
+//
+// ═══════════════════════════════════════════════════════════════════════════════
+
+//@version=5
+strategy("Quantum Hyperion v1 [Masterpiece]", shorttitle="Q_Hyperion", overlay=true, initial_capital=200, default_qty_type=strategy.percent_of_equity, default_qty_value=100, commission_type=strategy.commission.percent, commission_value=0.04, slippage=1, max_bars_back=2000)
+
+// ═══════════════════════════════════════════════════════════════════════════════
+// ⚙️ INPUTS
+// ═══════════════════════════════════════════════════════════════════════════════
+
+// SQUEEZE SETTINGS
+sqz_len     = input.int(20, "Squeeze Length")
+bb_mult     = input.float(2.0, "BB Multiplier")
+kc_mult     = input.float(1.5, "KC Multiplier")
+
+// LIQUIDITY SETTINGS
+liquidity_lookback = input.int(50, "Liquidity Lookback (Pivots)")
+
+// RISK SETTINGS
+tp_pct      = input.float(0.40, "Target Profit %", step=0.05)
+sl_pct      = input.float(0.20, "Initial Stop Loss %", step=0.05)
+be_trigger  = input.float(0.15, "Break-Even Trigger %", step=0.01)
+
+// ═══════════════════════════════════════════════════════════════════════════════
+// 🧮 VOLATILITY SQUEEZE ENGINE (TTM)
+// ═══════════════════════════════════════════════════════════════════════════════
+
+// Bollinger Bands
+basis = ta.sma(close, sqz_len)
+dev = bb_mult * ta.stdev(close, sqz_len)
+upperBB = basis + dev
+lowerBB = basis - dev
+
+// Keltner Channels
+ema_sqz = ta.ema(close, sqz_len)
+range_ema = ta.ema(ta.tr, sqz_len)
+upperKC = ema_sqz + range_ema * kc_mult
+lowerKC = ema_sqz - range_ema * kc_mult
+
+// Squeeze Condition: BB inside KC
+is_squeezing = upperBB < upperKC and lowerBB > lowerKC
+is_expanding = not is_squeezing
+
+// Squeeze Momentum (LinReg Slope)
+sqz_mom = ta.linreg(close - math.avg(math.avg(ta.highest(high, sqz_len), ta.lowest(low, sqz_len)), ta.sma(close, sqz_len)), sqz_len, 0)
+is_mom_up = sqz_mom > 0 and sqz_mom > sqz_mom[1]
+is_mom_down = sqz_mom < 0 and sqz_mom < sqz_mom[1]
+
+// ═══════════════════════════════════════════════════════════════════════════════
+// 🌊 LIQUIDITY SWEEP DETECTION
+// ═══════════════════════════════════════════════════════════════════════════════
+
+// Find Liquidity Levels (Pivots)
+upper_liq = ta.highest(high, liquidity_lookback)[1]
+lower_liq = ta.lowest(low, liquidity_lookback)[1]
+
+// Sweep Analysis
+sweep_high = high > upper_liq and close < upper_liq // Pierced high and closed back inside
+sweep_low  = low < lower_liq and close > lower_liq // Pierced low and closed back inside
+
+// ═══════════════════════════════════════════════════════════════════════════════
+// 🚦 SIGNALS & EXECUTION
+// ═══════════════════════════════════════════════════════════════════════════════
+
+// LONG: Squeeze is firing UP or Liquidity Sweep Low + Mom Up
+buy_condition = (is_expanding and is_expanding[1] == false and is_mom_up) or (sweep_low and is_mom_up)
+
+// SHORT: Squeeze is firing DOWN or Liquidity Sweep High + Mom Down
+sell_condition = (is_expanding and is_expanding[1] == false and is_mom_down) or (sweep_high and is_mom_down)
+
+// Persistence Variables for SL Management
+var float entry_price = na
+var float current_sl = na
+
+// EXECUTION
+if buy_condition and strategy.position_size == 0
+    entry_price := close
+    current_sl := close * (1 - sl_pct/100)
+    strategy.entry("Hyperion L", strategy.long)
+    strategy.exit("Exit L", "Hyperion L", limit=close*(1+tp_pct/100), stop=current_sl)
+
+if sell_condition and strategy.position_size == 0
+    entry_price := close
+    current_sl := close * (1 + sl_pct/100)
+    strategy.entry("Hyperion S", strategy.short)
+    strategy.exit("Exit S", "Hyperion S", limit=close*(1-tp_pct/100), stop=current_sl)
+
+// BREAK-EVEN PROTECTION LOGIC
+if strategy.position_size > 0
+    // Check for BE Trigger (Long)
+    if high >= entry_price * (1 + be_trigger/100)
+        current_sl := entry_price * (1 + 0.02/100) // BE + small profit for fees
+        strategy.exit("Exit L", "Hyperion L", limit=entry_price*(1+tp_pct/100), stop=current_sl)
+
+if strategy.position_size < 0
+    // Check for BE Trigger (Short)
+    if low <= entry_price * (1 - be_trigger/100)
+        current_sl := entry_price * (1 - 0.02/100) // BE + small profit for fees
+        strategy.exit("Exit S", "Hyperion S", limit=entry_price*(1-tp_pct/100), stop=current_sl)
+
+// ═══════════════════════════════════════════════════════════════════════════════
+// 📟 DASHBOARD
+// ═══════════════════════════════════════════════════════════════════════════════
+
+// Visuals
+bgcolor(is_squeezing ? color.new(color.red, 90) : na)
+plot(upper_liq, "Resistance Liq", color=color.new(color.red, 40), style=plot.style_linebr)
+plot(lower_liq, "Support Liq", color=color.new(color.lime, 40), style=plot.style_linebr)
+
+if barstate.islast
+    var table dash = table.new(position.top_right, 2, 7, bgcolor=color.new(color.black, 20))
+    table.cell(dash, 0, 0, "🔱 HYPERION v1.0", text_color=color.lime)
+    
+    table.cell(dash, 0, 1, "Market State", text_color=color.white)
+    state_txt = is_squeezing ? "SQUEEZING" : "EXPANDING"
+    state_col = is_squeezing ? color.orange : color.lime
+    table.cell(dash, 1, 1, state_txt, text_color=state_col)
+
+    table.cell(dash, 0, 2, "Momentum", text_color=color.white)
+    mom_col = sqz_mom > 0 ? color.lime : color.red
+    table.cell(dash, 1, 2, str.tostring(sqz_mom, "#.4"), text_color=mom_col)
+    
+    // Stats
+    wr = strategy.wintrades / strategy.closedtrades * 100
+    table.cell(dash, 0, 4, "Win Rate", text_color=color.white)
+    table.cell(dash, 1, 4, str.tostring(wr, "#.1") + "%", text_color=wr > 50 ? color.lime : color.yellow)
+    
+    table.cell(dash, 0, 5, "Net PnL", text_color=color.white)
+    pnl = strategy.netprofit
+    table.cell(dash, 1, 5, str.tostring(pnl, "#.2"), text_color=pnl > 0 ? color.lime : color.red)

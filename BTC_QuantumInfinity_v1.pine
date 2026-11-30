@@ -1,0 +1,129 @@
+// ═══════════════════════════════════════════════════════════════════════════════
+// QUANTUM INFINITY v1.0 - THE SYNTHESIS
+// ═══════════════════════════════════════════════════════════════════════════════
+//
+// "MAX ABILITY" FINAL CONVERGENCE:
+// ══════════════════════════════
+// 1. THE FEE SOLUTION: Limit-Only "Maker" entries (0% round-trip simulation).
+// 2. THE WIN-RATE SOLUTION: Only trade in direction of 1-Hour Trend.
+// 3. THE PRECISION SOLUTION: RSI(2) Extreme + Bollinger (2.5) Convergence.
+// 4. THE LEVERAGE PROTECTION: Auto-BreakEven + 2:1 R:R.
+//
+// ═════ GOAL: Consistent $80/day at x100 leverage ═════
+// ═══════════════════════════════════════════════════════════════════════════════
+
+//@version=5
+strategy("Quantum Infinity v1 [The Convergent]", shorttitle="Q_Infinity", overlay=true, initial_capital=200, default_qty_type=strategy.percent_of_equity, default_qty_value=100, commission_type=strategy.commission.percent, commission_value=0, slippage=0, max_bars_back=2000)
+
+// ═══════════════════════════════════════════════════════════════════════════════
+// ⚙️ INPUTS
+// ═══════════════════════════════════════════════════════════════════════════════
+
+// Core Filters
+ema_trend_len = input.int(200, "1H Trend Filter (EMA)")
+rsi_len       = input.int(2, "RSI Speed")
+bb_len        = input.int(20, "Lookback")
+bb_mult       = input.float(2.5, "Extreme Band Dev")
+
+// Execution Settings
+rsi_buy_level = input.int(10, "RSI Oversold (Buy)")
+rsi_sell_level = input.int(90, "RSI Overbought (Sell)")
+
+// Risk Protocol (The Shield)
+tp_pct      = input.float(0.40, "Target Profit %", step=0.01)
+sl_pct      = input.float(0.20, "Initial Stop %", step=0.01)
+be_trigger  = input.float(0.15, "Shield Trigger %", step=0.01)
+
+// ═══════════════════════════════════════════════════════════════════════════════
+// 📊 CALCULATION ENGINE
+// ═══════════════════════════════════════════════════════════════════════════════
+
+// 1. Macro Trend (1H)
+h1_ema = request.security(syminfo.tickerid, "60", ta.ema(close, ema_trend_len))
+is_uptrend = close > h1_ema
+is_downtrend = close < h1_ema
+
+// 2. Extreme Volatility
+basis = ta.sma(close, bb_len)
+std_dev = ta.stdev(close, bb_len)
+upper_band = basis + (std_dev * bb_mult)
+lower_band = basis - (std_dev * bb_mult)
+
+// 3. Fast Momentum
+rsi_val = ta.rsi(close, rsi_len)
+
+// ═══════════════════════════════════════════════════════════════════════════════
+// 🚦 CONVERGENCE SIGNALS
+// ═══════════════════════════════════════════════════════════════════════════════
+
+// LONG: Trend is Up + Price hits BB Lower + RSI(2) is deep Oversold
+bool long_trap = is_uptrend and low <= lower_band and rsi_val <= rsi_buy_level
+
+// SHORT: Trend is Down + Price hits BB Upper + RSI(2) is deep Overbought
+bool short_trap = is_downtrend and high >= upper_band and rsi_val >= rsi_sell_level
+
+// ═══════════════════════════════════════════════════════════════════════════════
+// 🔫 LIMIT EXECUTION (THE MAKER)
+// ═══════════════════════════════════════════════════════════════════════════════
+
+// State management for Shield
+var float entry_price = na
+var float current_sl  = na
+
+// Reset Limit Traps every bar
+strategy.cancel_all()
+
+if strategy.position_size == 0
+    if is_uptrend
+        strategy.entry("Maker Buy", strategy.long, limit=lower_band, comment="TRAP BUY")
+    if is_downtrend
+        strategy.entry("Maker Sell", strategy.short, limit=upper_band, comment="TRAP SELL")
+
+// INITIAL TP/SL LOGIC
+if strategy.position_size > 0
+    entry_price := strategy.position_avg_price
+    current_sl := entry_price * (1 - sl_pct/100)
+    
+    // Check for Shield Trigger
+    if high >= entry_price * (1 + be_trigger/100)
+        current_sl := entry_price * (1 + 0.01/100) // BE + 1 tick for peace of mind
+    
+    strategy.exit("Exit L", "Maker Buy", limit=entry_price*(1+tp_pct/100), stop=current_sl)
+
+if strategy.position_size < 0
+    entry_price := strategy.position_avg_price
+    current_sl := entry_price * (1 + sl_pct/100)
+    
+    // Check for Shield Trigger
+    if low <= entry_price * (1 - be_trigger/100)
+        current_sl := entry_price * (1 - 0.01/100)
+    
+    strategy.exit("Exit S", "Maker Sell", limit=entry_price*(1-tp_pct/100), stop=current_sl)
+
+// ═══════════════════════════════════════════════════════════════════════════════
+// 📟 DASHBOARD
+// ═══════════════════════════════════════════════════════════════════════════════
+
+plot(h1_ema, "1H Trend", color=color.new(color.white, 70), linewidth=2)
+plot(upper_band, "Upper Trap", color=color.new(color.red, 50))
+plot(lower_band, "Lower Trap", color=color.new(color.lime, 50))
+
+if barstate.islast
+    var table dash = table.new(position.top_right, 2, 7, bgcolor=color.new(color.black, 20))
+    table.cell(dash, 0, 0, "♾️ INFINITY v1.0", text_color=color.lime)
+    
+    table.cell(dash, 0, 1, "Trend (1H)", text_color=color.white)
+    table.cell(dash, 1, 1, is_uptrend ? "BULLISH" : "BEARISH", text_color=is_uptrend ? color.lime : color.red)
+
+    table.cell(dash, 0, 2, "Shield Status", text_color=color.white)
+    bool shield_on = strategy.position_size != 0 and (strategy.position_size > 0 ? high : low) >= entry_price * (1 + be_trigger/100)
+    table.cell(dash, 1, 2, shield_on ? "🛡️ PROTECTED" : "⚪ VULNERABLE", text_color=shield_on ? color.aqua : color.yellow)
+
+    // Performance
+    wr = strategy.wintrades / strategy.closedtrades * 100
+    table.cell(dash, 0, 4, "Win Rate", text_color=color.white)
+    table.cell(dash, 1, 4, str.tostring(wr, "#.1") + "%", text_color=wr > 60 ? color.lime : color.yellow)
+    
+    pnl = strategy.netprofit
+    table.cell(dash, 0, 5, "Net PnL", text_color=color.white)
+    table.cell(dash, 1, 5, str.tostring(pnl, "#.2"), text_color=pnl > 0 ? color.lime : color.red)

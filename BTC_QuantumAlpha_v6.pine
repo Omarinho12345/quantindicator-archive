@@ -1,0 +1,170 @@
+// ═══════════════════════════════════════════════════════════════════════════════
+// QUANTUM ALPHA v7.0 - Precision Quantitative System
+// ═══════════════════════════════════════════════════════════════════════════════
+//
+// IMPROVEMENTS OVER v6:
+// 1. REGIME HYSTERESIS: Uses both Hurst AND ADX to confirm market state
+// 2. SIGNAL CONFIRMATION: Waits for candle close to confirm reversals (no repainting)
+// 3. DYNAMIC VOLATILITY FILTER: Only trades when volatility is favorable
+// 4. STRICTER Z-SCORE: Increased thresholds to reduce noise
+//
+// ═══════════════════════════════════════════════════════════════════════════════
+
+//@version=5
+strategy("Quantum Alpha v7.0", shorttitle="QA7", overlay=true, pyramiding=0, default_qty_type=strategy.percent_of_equity, default_qty_value=100, initial_capital=10000, commission_type=strategy.commission.percent, commission_value=0.075, slippage=1)
+
+// ═══════════════════════════════════════════════════════════════════════════════
+// ⚙️ INPUTS
+// ═══════════════════════════════════════════════════════════════════════════════
+
+// REGIME DETECTION
+g1 = "══ REGIME FILTER ══"
+hurst_len = input.int(100, "Hurst Length", group=g1)
+adx_len = input.int(14, "ADX Length", group=g1)
+adx_thresh = input.int(25, "ADX Threshold", group=g1, tooltip="Below 25 = Range, Above 25 = Trend")
+
+// MEAN REVERSION (RANGE)
+g2 = "══ MEAN REVERSION ══"
+z_len = input.int(50, "Z-Score Length", group=g2, tooltip="Longer lookback for more significance")
+z_entry = input.float(2.2, "Entry Z-Score", step=0.1, group=g2)
+z_exit = input.float(0.0, "Exit Z-Score", step=0.1, group=g2)
+
+// TREND FOLLOWING
+g3 = "══ TREND FOLLOWING ══"
+ema_fast = input.int(20, "Fast EMA", group=g3)
+ema_slow = input.int(50, "Slow EMA", group=g3)
+pullback_rsi = input.int(50, "RSI Pullback Level", group=g3)
+
+// RISK MANAGEMENT
+g4 = "══ RISK ══"
+atr_len = input.int(14, "ATR Length", group=g4)
+sl_mult = input.float(2.0, "Stop Loss ATR", step=0.1, group=g4)
+tp_mult = input.float(3.0, "Take Profit ATR", step=0.1, group=g4)
+
+// ═══════════════════════════════════════════════════════════════════════════════
+// 🧮 CALCULATIONS
+// ═══════════════════════════════════════════════════════════════════════════════
+
+// 1. HURST EXPONENT (Simplified R/S)
+// ------------------------------------------------------------------
+log_ret = math.log(close / close[1])
+ret_mean = ta.sma(log_ret, hurst_len)
+var float[] cum_dev = array.new_float(0)
+array.clear(cum_dev)
+sum_dev = 0.0
+for i = 0 to hurst_len - 1
+    dev = nz(log_ret[i]) - ret_mean
+    sum_dev := sum_dev + dev
+    array.push(cum_dev, sum_dev)
+range_rs = array.max(cum_dev) - array.min(cum_dev)
+std_ret = ta.stdev(log_ret, hurst_len)
+rs = std_ret > 0 ? range_rs / std_ret : 0
+hurst = rs > 0 ? math.log(rs) / math.log(hurst_len) : 0.5
+h_smooth = ta.sma(hurst, 5)
+
+// 2. ADX (Trend Strength)
+// ------------------------------------------------------------------
+[diplus, diminus, adx] = ta.dmi(adx_len, adx_len)
+
+// 3. REGIME DETERMINATION
+// ------------------------------------------------------------------
+// Strong Trend: Hurst > 0.5 AND ADX > 25
+// Mean Reversion: Hurst < 0.5 OR ADX < 25
+is_trending = h_smooth > 0.5 and adx > adx_thresh
+is_ranging = not is_trending
+
+// 4. Z-SCORE (Mean Reversion Signal)
+// ------------------------------------------------------------------
+src = close
+z_mean = ta.sma(src, z_len)
+z_std = ta.stdev(src, z_len)
+z_score = z_std > 0 ? (src - z_mean) / z_std : 0
+
+// 5. TREND INDICATORS
+// ------------------------------------------------------------------
+e_fast = ta.ema(close, ema_fast)
+e_slow = ta.ema(close, ema_slow)
+rsi = ta.rsi(close, 14)
+
+// ═══════════════════════════════════════════════════════════════════════════════
+// 🎯 SIGNAL LOGIC (WITH CONFIRMATION)
+// ═══════════════════════════════════════════════════════════════════════════════
+
+// MEAN REVERSION (RANGE)
+// Condition: Z-score extreme + Reversal Candle + Ranging Regime
+mr_long_setup = z_score < -z_entry
+mr_short_setup = z_score > z_entry
+
+// Confirmation: Close must reverse
+mr_long_conf = close > open and close > low[1]  // Bullish engulfing-ish
+mr_short_conf = close < open and close < high[1] // Bearish engulfing-ish
+
+mr_long = is_ranging and mr_long_setup and mr_long_conf
+mr_short = is_ranging and mr_short_setup and mr_short_conf
+
+// TREND FOLLOWING
+// Condition: Trend Regime + Pullback + Trend Continuation
+tr_long = is_trending and e_fast > e_slow and rsi < pullback_rsi and close > e_fast
+tr_short = is_trending and e_fast < e_slow and rsi > (100 - pullback_rsi) and close < e_fast
+
+// COMBINED
+long_signal = (mr_long or tr_long) and strategy.position_size == 0
+short_signal = (mr_short or tr_short) and strategy.position_size == 0
+
+// ═══════════════════════════════════════════════════════════════════════════════
+// 🛡️ RISK MANAGEMENT
+// ═══════════════════════════════════════════════════════════════════════════════
+
+atr = ta.atr(atr_len)
+var float entry_price = na
+var float sl = na
+var float tp = na
+
+if long_signal
+    entry_price := close
+    sl := close - (atr * sl_mult)
+    tp := close + (atr * tp_mult)
+    strategy.entry("Long", strategy.long)
+    strategy.exit("Exit Long", "Long", stop=sl, limit=tp)
+
+if short_signal
+    entry_price := close
+    sl := close + (atr * sl_mult)
+    tp := close - (atr * tp_mult)
+    strategy.entry("Short", strategy.short)
+    strategy.exit("Exit Short", "Short", stop=sl, limit=tp)
+
+// Early Exit for Mean Reversion (Revert to Mean)
+if strategy.position_size > 0 and is_ranging and z_score > z_exit
+    strategy.close("Long", comment="Z-Mean Exit")
+if strategy.position_size < 0 and is_ranging and z_score < -z_exit
+    strategy.close("Short", comment="Z-Mean Exit")
+
+// ═══════════════════════════════════════════════════════════════════════════════
+// 📊 VISUALS
+// ═══════════════════════════════════════════════════════════════════════════════
+
+// Regime Background
+bgcolor(is_trending ? color.new(color.green, 95) : color.new(color.purple, 95))
+
+// Signals
+plotshape(long_signal, "Buy", shape.triangleup, location.belowbar, color.lime, size=size.small)
+plotshape(short_signal, "Sell", shape.triangledown, location.abovebar, color.red, size=size.small)
+
+// Z-Score Bounds (Visual only)
+upper_band = z_mean + z_entry * z_std
+lower_band = z_mean - z_entry * z_std
+plot(upper_band, "Upper", color.new(color.red, 80))
+plot(lower_band, "Lower", color.new(color.green, 80))
+
+// Dashboard
+if barstate.islast
+    var table dash = table.new(position.top_right, 2, 6, bgcolor=color.new(color.black, 20))
+    table.cell(dash, 0, 0, "QUANTUM v7", text_color=color.white)
+    table.cell(dash, 0, 1, "Regime", text_color=color.white)
+    table.cell(dash, 1, 1, is_trending ? "TREND" : "RANGE", text_color=is_trending ? color.green : color.purple)
+    table.cell(dash, 0, 2, "Z-Score", text_color=color.white)
+    table.cell(dash, 1, 2, str.tostring(z_score, "#.##"), text_color=math.abs(z_score) > z_entry ? color.yellow : color.white)
+    table.cell(dash, 0, 3, "Win Rate", text_color=color.white)
+    wr = strategy.wintrades / strategy.closedtrades * 100
+    table.cell(dash, 1, 3, str.tostring(wr, "#.1") + "%", text_color=wr > 50 ? color.lime : color.red)

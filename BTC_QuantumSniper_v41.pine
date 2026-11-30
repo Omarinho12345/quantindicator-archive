@@ -1,0 +1,136 @@
+// ═══════════════════════════════════════════════════════════════════════════════
+// QUANTUM SNIPER v41.0 - LIQUIDITY SWEEP (SMART MONEY)
+// ═══════════════════════════════════════════════════════════════════════════════
+//
+// OBJECTIVE: Make $80/day from $200 with x100 Leverage.
+//
+// WHY INDICATORS FAILED: They lag. RSI says "Oversold" while price crashes 5% more.
+//
+// THE FIX: PRICE ACTION (LIQUIDITY SWEEPS).
+// - We trade "Stop Runs" / "Fakeouts".
+// - Known as: Swing Failure Pattern (SFP), Turtle Soup, Spring/Upthrust.
+//
+// LOGIC:
+// 1. Identify a Key Pivot Low (Support).
+// 2. Wait for price to BREAK below it (Trapping shorts, hitting long stops).
+// 3. Wait for candle to CLOSE back ABOVE it (The Reclaim).
+// 4. ENTER LONG. (Opposite for Short).
+//
+// WHY THIS WORKS FOR LEVERAGE:
+// - You enter exactly when the "Trap" is confirmed.
+// - Your Stop Loss goes below the "Trap Wick". It is a defined, logical risk.
+// - The move after a trap is usually explosive (Fuelled by trapped traders closing).
+//
+// ═══════════════════════════════════════════════════════════════════════════════
+
+//@version=5
+strategy("Quantum Sniper v41 [Liquidity Sweep]", shorttitle="QS41", overlay=true, initial_capital=200, default_qty_type=strategy.percent_of_equity, default_qty_value=100, commission_type=strategy.commission.percent, commission_value=0.04, slippage=1, max_bars_back=500)
+
+// ═══════════════════════════════════════════════════════════════════════════════
+// ⚙️ INPUTS
+// ═══════════════════════════════════════════════════════════════════════════════
+
+// 1. PIVOT DETECTION
+left_bars   = input.int(5, "Pivot Lookback Left")
+right_bars  = input.int(5, "Pivot Lookback Right")
+// ^ A pivot is a High surrounded by lower highs on left/right.
+
+// 2. FILTER (Trend Alignment)
+use_trend   = input.bool(true, "Trade with 1H Trend Only?")
+ema_len     = input.int(50, "Trend EMA Length")
+
+// 3. TARGETS
+tp_pct      = input.float(0.50, "Target Profit %", step=0.05) // The $80 Goal
+
+// ═══════════════════════════════════════════════════════════════════════════════
+// 🧠 PIVOT LOGIC
+// ═══════════════════════════════════════════════════════════════════════════════
+
+// Find Swing Highs/Lows
+ph = ta.pivothigh(high, left_bars, right_bars)
+pl = ta.pivotlow(low, left_bars, right_bars)
+
+// Track the MOST RECENT unbroken Pivot
+var float last_ph = na
+var float last_pl = na
+
+if not na(ph)
+    last_ph := ph // Update High
+if not na(pl)
+    last_pl := pl // Update Low
+
+// Plot the levels
+plot(last_ph, "Liquidity High", color=color.red, style=plot.style_circles, offset=-right_bars)
+plot(last_pl, "Liquidity Low", color=color.green, style=plot.style_circles, offset=-right_bars)
+
+// ═══════════════════════════════════════════════════════════════════════════════
+// 🕵️ LIQUIDITY SWEEP DETECTION (The Setup)
+// ═══════════════════════════════════════════════════════════════════════════════
+
+// BULLISH SWEEP (Swing Failure Pattern Long)
+// 1. Low was below the Pivot Low (Sweep)
+// 2. Close is back ABOVE the Pivot Low (Reclaim)
+sweep_long = low < last_pl and close > last_pl
+
+// BEARISH SWEEP (Swing Failure Pattern Short)
+// 1. High was above the Pivot High (Sweep)
+// 2. Close is back BELOW the Pivot High (Reclaim)
+sweep_short = high > last_ph and close < last_ph
+
+// ═══════════════════════════════════════════════════════════════════════════════
+// 🌊 TREND FILTER
+// ═══════════════════════════════════════════════════════════════════════════════
+
+ema_trend = request.security(syminfo.tickerid, "60", ta.ema(close, ema_len))
+uptrend = close > ema_trend
+downtrend = close < ema_trend
+
+// If filter is ON, we only take Sweeps in direction of trend (Buying dips, Selling rips)
+valid_long = use_trend ? (sweep_long and uptrend) : sweep_long
+valid_short = use_trend ? (sweep_short and downtrend) : sweep_short
+
+// ═══════════════════════════════════════════════════════════════════════════════
+// 🔫 ENTRY & EXIT
+// ═══════════════════════════════════════════════════════════════════════════════
+
+if valid_long and strategy.position_size == 0
+    strategy.entry("SFP Long", strategy.long)
+    // STOP LOSS: Just below the sweep candle low (The "Invalidation Point")
+    stop_price = low 
+    // If trade works, it flies. If it breaks low again, SETUP FAILED. QUICK EXIT.
+    strategy.exit("TP/SL", "SFP Long", stop=stop_price, limit=close * (1 + tp_pct/100))
+
+if valid_short and strategy.position_size == 0
+    strategy.entry("SFP Short", strategy.short)
+    // STOP LOSS: Just above the sweep candle high
+    stop_price = high
+    strategy.exit("TP/SL", "SFP Short", stop=stop_price, limit=close * (1 - tp_pct/100))
+
+// ═══════════════════════════════════════════════════════════════════════════════
+// 📟 DASHBOARD
+// ═══════════════════════════════════════════════════════════════════════════════
+
+if barstate.islast
+    var table dash = table.new(position.top_right, 2, 7, bgcolor=color.new(color.black, 20))
+    table.cell(dash, 0, 0, "🧹 QS41 LIQUIDITY", text_color=color.lime)
+    
+    table.cell(dash, 0, 1, "Pivot High", text_color=color.white)
+    table.cell(dash, 1, 1, str.tostring(last_ph, "#.2"), text_color=color.red)
+
+    table.cell(dash, 0, 2, "Pivot Low", text_color=color.white)
+    table.cell(dash, 1, 2, str.tostring(last_pl, "#.2"), text_color=color.green)
+
+    table.cell(dash, 0, 3, "Trend (1H)", text_color=color.white)
+    table.cell(dash, 1, 3, uptrend ? "BULLISH" : "BEARISH", text_color=uptrend ? color.lime : color.red)
+    
+    wr = strategy.wintrades / strategy.closedtrades * 100
+    table.cell(dash, 0, 4, "Win Rate", text_color=color.white)
+    table.cell(dash, 1, 4, str.tostring(wr, "#.1") + "%", text_color=wr > 50 ? color.lime : color.yellow)
+    
+    table.cell(dash, 0, 5, "Net PnL", text_color=color.white)
+    pnl = strategy.netprofit
+    table.cell(dash, 1, 5, str.tostring(pnl, "#.2"), text_color=pnl > 0 ? color.lime : color.red)
+
+// Visualization
+plotshape(valid_long, "SFP Buy", shape.triangleup, location.belowbar, color.lime, size=size.small, text="SFP")
+plotshape(valid_short, "SFP Sell", shape.triangledown, location.abovebar, color.red, size=size.small, text="SFP")

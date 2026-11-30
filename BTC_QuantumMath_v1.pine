@@ -1,0 +1,122 @@
+// ═══════════════════════════════════════════════════════════════════════════════
+// QUANTUM MATH v1.0 - STATISTICAL ARBITRAGE (Z-SCORE)
+// ═══════════════════════════════════════════════════════════════════════════════
+//
+// OBJECTIVE: Pure Math Trading. No "Indicators".
+// CONCEPT: Gaussian Mean Reversion.
+//
+// THE MATH:
+// 1. Calculate the MEAN (VWAP or SMA).
+// 2. Calculate the STANDARD DEVIATION (Sigma) of price from Mean.
+// 3. Calculate Z-SCORE: (Price - Mean) / Sigma.
+//
+// THE STRATEGY:
+// - Market Noise is normally distributed.
+// - Z-Score > +3.0 happens < 0.3% of the time (Statistical Anomaly).
+// - WE FADE THE ANOMALY.
+//
+// EXECUTION (Sniper Limit Orders):
+// - Buy Limit = Mean - (3.0 * Sigma)
+// - Sell Limit = Mean + (3.0 * Sigma)
+// - Target = Return to Mean (Z=0).
+// - Stop = Catastrophic Tail Risk (Z=4.0).
+//
+// LEVERAGE APPLICATION:
+// - We catch the exact wick of the anomaly. 
+// - The snap-back is usually instant and violent.
+// - High Leverage amplifies this "guaranteed" math reversion.
+//
+// ═══════════════════════════════════════════════════════════════════════════════
+
+//@version=5
+strategy("Quantum Math v1 [Pure Z-Score]", shorttitle="QM1", overlay=true, initial_capital=200, default_qty_type=strategy.percent_of_equity, default_qty_value=100, commission_type=strategy.commission.percent, commission_value=0.04, slippage=0, max_bars_back=1000)
+
+// ═══════════════════════════════════════════════════════════════════════════════
+// ⚙️ INPUTS (THE CONSTRAINTS)
+// ═══════════════════════════════════════════════════════════════════════════════
+
+// 1. MATH SETTINGS
+len         = input.int(20, "Sample Size (Bars)")
+sigma_entry = input.float(2.5, "Entry Sigma (Z-Score)", step=0.1) // 2.5 is aggressive, 3.0 is conservative
+sigma_stop  = input.float(4.0, "Ruin Sigma (Hard Stop)", step=0.1)
+
+// 2. MEAN SOURCE
+use_vwap    = input.bool(false, "Use VWAP as Mean? (False = SMA)")
+
+// ═══════════════════════════════════════════════════════════════════════════════
+// 🧮 THE CALCULUS
+// ═══════════════════════════════════════════════════════════════════════════════
+
+// 1. Calculate Mean (μ)
+mean = use_vwap ? ta.vwap(close) : ta.sma(close, len)
+
+// 2. Calculate StdDev (σ)
+// We use the StdDev of the 'Spread' (Close - Mean) for accuracy
+std_dev = ta.stdev(close, len)
+
+// 3. Calculate Limits (The Kill Zones)
+// Buy Price: Price is statistically "Too Low"
+buy_limit_price = mean - (std_dev * sigma_entry)
+
+// Sell Price: Price is statistically "Too High"
+sell_limit_price = mean + (std_dev * sigma_entry)
+
+// 4. Calculate Z-Score (Current Status)
+z_score = (close - mean) / std_dev
+
+// ═══════════════════════════════════════════════════════════════════════════════
+// 🔫 EXECUTION (LIMIT ORDERS)
+// ═══════════════════════════════════════════════════════════════════════════════
+
+// LOGIC: Always have a limit order sitting at the statistical extreme.
+// We are the "Liquidity Provider" for the panic sellers/buyers.
+
+if strategy.position_size == 0
+    // Place TRAP for Long
+    strategy.entry("MATH Long", strategy.long, limit=buy_limit_price)
+    
+    // Place TRAP for Short
+    strategy.entry("MATH Short", strategy.short, limit=sell_limit_price)
+
+// EXIT LOGIC
+// Target: Return to Mean (Z=0)
+// Stop: Tail Risk (Z goes to 4.0, math broke)
+if strategy.position_size > 0
+    stop_price = strategy.position_avg_price - (std_dev * (sigma_stop - sigma_entry))
+    strategy.exit("Exit Long", "MATH Long", limit=mean, stop=stop_price)
+
+if strategy.position_size < 0
+    stop_price = strategy.position_avg_price + (std_dev * (sigma_stop - sigma_entry))
+    strategy.exit("Exit Short", "MATH Short", limit=mean, stop=stop_price)
+
+// ═══════════════════════════════════════════════════════════════════════════════
+// 📟 DASHBOARD & VISUALS
+// ═══════════════════════════════════════════════════════════════════════════════
+
+// Plot The Kill Zones
+plot(mean, "Mean (μ)", color=color.gray, linewidth=2)
+p_upper = plot(sell_limit_price, "+Sigma Entry", color=color.red, style=plot.style_circles)
+p_lower = plot(buy_limit_price, "-Sigma Entry", color=color.green, style=plot.style_circles)
+fill(p_upper, p_lower, color=color.new(color.gray, 95))
+
+if barstate.islast
+    var table dash = table.new(position.top_right, 2, 7, bgcolor=color.new(color.black, 20))
+    table.cell(dash, 0, 0, "📐 QUANTUM MATH v1", text_color=color.lime)
+    
+    table.cell(dash, 0, 1, "Current Z-Score", text_color=color.white)
+    z_col = math.abs(z_score) > 2.0 ? color.orange : (math.abs(z_score) > sigma_entry ? color.red : color.gray)
+    table.cell(dash, 1, 1, str.tostring(z_score, "#.2"), text_color=z_col)
+
+    table.cell(dash, 0, 2, "Buy Limit", text_color=color.white)
+    table.cell(dash, 1, 2, str.tostring(buy_limit_price, "#.2"), text_color=color.green)
+    
+    table.cell(dash, 0, 3, "Sell Limit", text_color=color.white)
+    table.cell(dash, 1, 3, str.tostring(sell_limit_price, "#.2"), text_color=color.red)
+
+    wr = strategy.wintrades / strategy.closedtrades * 100
+    table.cell(dash, 0, 5, "Win Rate", text_color=color.white)
+    table.cell(dash, 1, 5, str.tostring(wr, "#.1") + "%", text_color=wr > 60 ? color.lime : color.yellow)
+    
+    table.cell(dash, 0, 6, "Net PnL", text_color=color.white)
+    pnl = strategy.netprofit
+    table.cell(dash, 1, 6, str.tostring(pnl, "#.2"), text_color=pnl > 0 ? color.lime : color.red)

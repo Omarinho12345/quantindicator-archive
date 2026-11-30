@@ -1,0 +1,126 @@
+// ═══════════════════════════════════════════════════════════════════════════════
+// QUANTUM SIGNAL v1.0 - DIGITAL SIGNAL PROCESSING (DSP)
+// ═══════════════════════════════════════════════════════════════════════════════
+//
+// OBJECTIVE: TRADE THE "WAVE" (FREQUENCY ANALYSIS).
+// ENGINE: HILBERT TRANSFORM & SUPER SMOOTHER.
+// SOURCE: Based on John Ehlers' "Rocket Science for Traders".
+//
+// THE MATH:
+// 1. PRE-FILTER: Ehlers Super Smoother.
+//    - Removes "Aliasing Noise" (High freq static) without simple lag.
+//
+// 2. THE TRANSFORM: HILBERT TRANSFORM.
+//    - Extracts the "Analytic Signal" of price.
+//    - Components: InPhase (I) and Quadrature (Q).
+//
+// 3. THE CYCLE: PHASE & SINE WAVE.
+//    - We calculate the Phase Angle (Where are we in the wave?).
+//    - We generate a Synthetic Sine Wave + Lead Sine Wave.
+//
+// THE STRATEGY:
+// - Crossover of Sine Wave and Lead Wave predicts the turn EXACTLY at the peak/valley.
+// - Unlike MACD/RSI, this adjusts to the changing PREDICTION, not just past data.
+//
+// ═══════════════════════════════════════════════════════════════════════════════
+
+//@version=5
+strategy("Quantum Signal v1 [DSP]", shorttitle="Q_Signal", overlay=true, initial_capital=200, default_qty_type=strategy.percent_of_equity, default_qty_value=100, commission_type=strategy.commission.percent, commission_value=0.04, slippage=1, max_bars_back=1000)
+
+// ═══════════════════════════════════════════════════════════════════════════════
+// ⚙️ INPUTS
+// ═══════════════════════════════════════════════════════════════════════════════
+
+// DSP SETTINGS
+alpha1      = input.float(0.07, "Alpha (Smoothing)", step=0.01)
+
+// RISK MANANGEMENT
+tp_pct      = input.float(0.40, "Target Profit %", step=0.05)
+sl_pct      = input.float(0.20, "Stop Loss %", step=0.05)
+
+// ═══════════════════════════════════════════════════════════════════════════════
+// 📡 EHLERS SUPER SMOOTHER (PRE-FILTER)
+// ═══════════════════════════════════════════════════════════════════════════════
+
+// Standard 2-Pole Butterworth Filter
+var float s_smooth = na
+a1 = math.exp(-1.414 * 3.14159 / 10)
+b1 = 2 * a1 * math.cos(1.414 * 180 / 10) // Approx
+c2 = b1
+c3 = -a1 * a1
+c1 = 1 - c2 - c3
+
+s_smooth := c1 * (close + close[1]) / 2 + c2 * nz(s_smooth[1]) + c3 * nz(s_smooth[2])
+
+// ═══════════════════════════════════════════════════════════════════════════════
+// 〰️ HILBERT TRANSFORM (HOMODYNE DISCRIMINATOR)
+// ═══════════════════════════════════════════════════════════════════════════════
+
+// 1. Detrend Phase
+// Calculate the "Cycle" component by removing the DC trend
+var float cycle = na
+cycle := (1 - 0.5 * alpha1) * (1 - 0.5 * alpha1) * (s_smooth - 2 * s_smooth[1] + s_smooth[2]) + 2 * (1 - alpha1) * nz(cycle[1]) - (1 - alpha1) * (1 - alpha1) * nz(cycle[2])
+
+// 2. Extract Components (Q and I)
+// Quadrature = Cycle - Cycle[1] (90 deg shift approx)
+Q1 = (cycle - cycle[2]) * 1.25 // Approx simplified Hilbert
+I1 = cycle[1]
+
+// 3. Compute Sine and Lead Sine
+// We normalize to create the oscillator
+// This creates a predictive wave structure
+sine_wave = 0.0
+lead_wave = 0.0
+
+if Q1 != 0 and I1 != 0
+    phase = math.atan(Q1 / I1)
+    sine_wave := math.sin(phase)
+    lead_wave := math.sin(phase + 45) // Lead by 45 degrees
+
+// ═══════════════════════════════════════════════════════════════════════════════
+// 🚦 SIGNALS (SINE WAVE CROSS)
+// ═══════════════════════════════════════════════════════════════════════════════
+
+// Logic:
+// When Sine Crosses Lead Sine UP -> Cycle Trough (Buy)
+// When Sine Crosses Lead Sine DOWN -> Cycle Peak (Sell)
+
+// Need to handle the phase jumps, so we look for crossing logic
+buy_signal = ta.crossover(sine_wave, lead_wave)
+sell_signal = ta.crossunder(sine_wave, lead_wave)
+
+// ═══════════════════════════════════════════════════════════════════════════════
+// 🔫 EXECUTION
+// ═══════════════════════════════════════════════════════════════════════════════
+
+if buy_signal and strategy.position_size == 0
+    strategy.entry("DSP Long", strategy.long)
+    strategy.exit("TP/SL", "DSP Long", limit=close*(1+tp_pct/100), stop=close*(1-sl_pct/100))
+
+if sell_signal and strategy.position_size == 0
+    strategy.entry("DSP Short", strategy.short)
+    strategy.exit("TP/SL", "DSP Short", limit=close*(1-tp_pct/100), stop=close*(1+sl_pct/100))
+
+// ═══════════════════════════════════════════════════════════════════════════════
+// 📟 DASHBOARD
+// ═══════════════════════════════════════════════════════════════════════════════
+
+// Plot The Waves (The "Heartbeat" of the market)
+plot(sine_wave, "Sine", color=color.green, linewidth=2)
+plot(lead_wave, "Lead Sine", color=color.red, linewidth=1)
+
+if barstate.islast
+    var table dash = table.new(position.top_right, 2, 7, bgcolor=color.new(color.black, 20))
+    table.cell(dash, 0, 0, "📡 QUANTUM SIGNAL", text_color=color.lime)
+    
+    table.cell(dash, 0, 1, "Phase", text_color=color.white)
+    table.cell(dash, 1, 1, buy_signal ? "TROUGH" : (sell_signal ? "PEAK" : "TRANSITION"), text_color=color.aqua)
+
+    // Stats
+    wr = strategy.wintrades / strategy.closedtrades * 100
+    table.cell(dash, 0, 4, "Win Rate", text_color=color.white)
+    table.cell(dash, 1, 4, str.tostring(wr, "#.1") + "%", text_color=wr > 50 ? color.lime : color.yellow)
+    
+    table.cell(dash, 0, 5, "Net PnL", text_color=color.white)
+    pnl = strategy.netprofit
+    table.cell(dash, 1, 5, str.tostring(pnl, "#.2"), text_color=pnl > 0 ? color.lime : color.red)

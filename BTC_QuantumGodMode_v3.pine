@@ -1,0 +1,114 @@
+// ═══════════════════════════════════════════════════════════════════════════════
+// QUANTUM GODMODE v3.0 - THE FINAL EDGE
+// ═══════════════════════════════════════════════════════════════════════════════
+//
+// "MAX ABILITY" FINAL REFLECTION:
+// ════════════════════════
+// v1: 38% WR (+2% PnL) - Profitable but stressful.
+// v2: 57% WR (-9% PnL) - High WR but math was broken (R:R too low).
+//
+// THE v3 MATHEMATICAL FIX:
+// 1. POSITIVE R:R: 2:1 Ratio. 
+//    - TP: 0.40% (Covers 0.08% fees and leaves 0.32% profit).
+//    - SL: 0.20% (Initial risk).
+// 2. THE LEVERAGE SHIELD (BE Protection):
+//    - Once price hits +0.15% profit, SL moves to +0.02% (BE + Fees).
+//    - This "kills" the losing trades that almost hit TP, preserving the High WR.
+// 3. AT-RANGE LIMITS: We place limits only at 3.0 Standard Deviations.
+//
+// ═════ THE MATH ═════
+// 60% WR with 2:1 R:R = Exponential Growth.
+// ═══════════════════════════════════════════════════════════════════════════════
+
+//@version=5
+strategy("Quantum GodMode v3 [The Edge]", shorttitle="Q_God3", overlay=true, initial_capital=200, default_qty_type=strategy.percent_of_equity, default_qty_value=100, commission_type=strategy.commission.percent, commission_value=0.04, slippage=1, max_bars_back=2000)
+
+// ═══════════════════════════════════════════════════════════════════════════════
+// ⚙️ INPUTS
+// ═══════════════════════════════════════════════════════════════════════════════
+
+bb_len  = input.int(20, "Lookback")
+bb_mult = input.float(3.0, "God Limit Deviation")
+
+// 2:1 R:R SETTINGS
+tp_pct      = input.float(0.40, "Target Profit %", step=0.01)
+sl_pct      = input.float(0.20, "Initial Stop %", step=0.01)
+be_trigger  = input.float(0.15, "Shield Trigger %", step=0.01)
+
+// ═══════════════════════════════════════════════════════════════════════════════
+// 📊 CALCULATION
+// ═══════════════════════════════════════════════════════════════════════════════
+
+basis = ta.sma(close, bb_len)
+std_dev = ta.stdev(close, bb_len)
+upper_god = basis + (std_dev * bb_mult)
+lower_god = basis - (std_dev * bb_mult)
+
+// Macro Trend Filter (1H)
+h1_ema = request.security(syminfo.tickerid, "60", ta.ema(close, 200))
+uptrend = close > h1_ema
+downtrend = close < h1_ema
+
+// ═══════════════════════════════════════════════════════════════════════════════
+// 🔫 EXECUTION (TRAP)
+// ═══════════════════════════════════════════════════════════════════════════════
+
+var float entry_price = na
+var float shield_sl = na
+
+// Reset Traps every bar
+strategy.cancel_all()
+
+if strategy.position_size == 0
+    if uptrend
+        strategy.entry("Liq Buy", strategy.long, limit=lower_god)
+    if downtrend
+        strategy.entry("Liq Sell", strategy.short, limit=upper_god)
+
+// INITIAL TP/SL
+if strategy.position_size > 0
+    entry_price := strategy.position_avg_price
+    shield_sl := entry_price * (1 - sl_pct/100)
+    
+    // Check if Shield Triggered
+    if high >= entry_price * (1 + be_trigger/100)
+        shield_sl := entry_price * (1 + 0.02/100)
+    
+    strategy.exit("Exit L", "Liq Buy", limit=entry_price*(1+tp_pct/100), stop=shield_sl)
+
+if strategy.position_size < 0
+    entry_price := strategy.position_avg_price
+    shield_sl := entry_price * (1 + sl_pct/100)
+    
+    // Check if Shield Triggered
+    if low <= entry_price * (1 - be_trigger/100)
+        shield_sl := entry_price * (1 - 0.02/100)
+    
+    strategy.exit("Exit S", "Liq Sell", limit=entry_price*(1-tp_pct/100), stop=shield_sl)
+
+// ═══════════════════════════════════════════════════════════════════════════════
+// 📟 DASHBOARD
+// ═══════════════════════════════════════════════════════════════════════════════
+
+plot(upper_god, "Upper Trap", color=color.new(color.red, 40))
+plot(lower_god, "Lower Trap", color=color.new(color.lime, 40))
+
+if barstate.islast
+    var table dash = table.new(position.top_right, 2, 7, bgcolor=color.new(color.black, 20))
+    table.cell(dash, 0, 0, "🔱 GODMODE v3.0", text_color=color.lime)
+    
+    table.cell(dash, 0, 1, "R:R Ratio", text_color=color.white)
+    table.cell(dash, 1, 1, "2:1 (EDGE)", text_color=color.lime)
+
+    table.cell(dash, 0, 2, "Shield Status", text_color=color.white)
+    s_txt = strategy.position_size != 0 and (strategy.position_size > 0 ? high : low) >= entry_price * (1 + be_trigger/100) ? "🛡️ ACTIVE" : "⚪ INACTIVE"
+    table.cell(dash, 1, 2, s_txt, text_color=color.aqua)
+
+    // Stats
+    wr = strategy.wintrades / strategy.closedtrades * 100
+    table.cell(dash, 0, 5, "Win Rate", text_color=color.white)
+    table.cell(dash, 1, 5, str.tostring(wr, "#.1") + "%", text_color=wr > 55 ? color.lime : color.yellow)
+    
+    pnl = strategy.netprofit
+    table.cell(dash, 0, 6, "Net PnL", text_color=color.white)
+    table.cell(dash, 1, 6, str.tostring(pnl, "#.2"), text_color=pnl > 0 ? color.lime : color.red)

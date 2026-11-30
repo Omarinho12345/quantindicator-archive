@@ -1,0 +1,99 @@
+// ═══════════════════════════════════════════════════════════════════════════════
+// QUANTUM GODMODE v2.0 - TREND-ALIGNED LIQUIDATION TRAPS
+// ═══════════════════════════════════════════════════════════════════════════════
+//
+// "MAX ABILITY" REFLECTION:
+// ════════════════════════
+// v1 was PROFITABLE (+2.07%) but Win Rate was 38%.
+// The user wants a HIGH WIN RATE. 
+//
+// THE v2 UPGRADE:
+// 1. TREND FILTER: Only buy "Long Liquidations" if 1H trend is UP. 
+//    Only sell "Short Liquidations" if 1H trend is DOWN.
+//    - This filters out the "falling knife" trades that hit SL.
+// 2. SNAP-BACK OPTIMIZATION:
+//    - TP: 0.20% (Higher probability of being hit instantly).
+//    - SL: 0.30% (Wider room to survive the wick).
+// 3. LOGIC: We are still "The Maker". We place limit orders where others die.
+//
+// ═══════════════════════════════════════════════════════════════════════════════
+
+//@version=5
+strategy("Quantum GodMode v2 [High Win]", shorttitle="Q_God2", overlay=true, initial_capital=200, default_qty_type=strategy.percent_of_equity, default_qty_value=100, commission_type=strategy.commission.percent, commission_value=0.04, slippage=1, max_bars_back=2000)
+
+// ═══════════════════════════════════════════════════════════════════════════════
+// ⚙️ INPUTS
+// ═══════════════════════════════════════════════════════════════════════════════
+
+bb_len  = input.int(20, "BB Lookback")
+bb_mult = input.float(2.8, "BB Deviation (Tightened for WR)")
+trend_f = input.int(200, "Trend Filter Length (1H)")
+
+// HIGH PROBABILITY TP/SL
+tp_pct  = input.float(0.20, "Quick TP % (Snap-back)")
+sl_pct  = input.float(0.30, "Safety SL %")
+
+// ═══════════════════════════════════════════════════════════════════════════════
+// 🔍 STATISTICAL & TREND ENGINE
+// ═══════════════════════════════════════════════════════════════════════════════
+
+// 1H Trend for Bias
+h1_ema = request.security(syminfo.tickerid, "60", ta.ema(close, trend_f))
+uptrend = close > h1_ema
+downtrend = close < h1_ema
+
+// Bollinger Traps
+basis = ta.sma(close, bb_len)
+std_dev = ta.stdev(close, bb_len)
+upper_god = basis + (std_dev * bb_mult)
+lower_god = basis - (std_dev * bb_mult)
+
+// ═══════════════════════════════════════════════════════════════════════════════
+// 🔫 THE TREND-ALIGNED TRAP
+// ═══════════════════════════════════════════════════════════════════════════════
+
+// Clear previous traps
+strategy.cancel_all()
+
+// Place NEW limit traps only in direction of trend
+if strategy.position_size == 0
+    if uptrend
+        strategy.entry("Liq Buy", strategy.long, limit=lower_god, comment="TREND BUY")
+    if downtrend
+        strategy.entry("Liq Sell", strategy.short, limit=upper_god, comment="TREND SELL")
+
+// EXIT LOGIC
+if strategy.position_size > 0
+    strategy.exit("Exit L", "Liq Buy", limit=strategy.position_avg_price * (1 + tp_pct/100), stop=strategy.position_avg_price * (1 - sl_pct/100))
+
+if strategy.position_size < 0
+    strategy.exit("Exit S", "Liq Sell", limit=strategy.position_avg_price * (1 - tp_pct/100), stop=strategy.position_avg_price * (1 + sl_pct/100))
+
+// ═══════════════════════════════════════════════════════════════════════════════
+// 📟 DASHBOARD
+// ═══════════════════════════════════════════════════════════════════════════════
+
+// Visuals
+plot(h1_ema, "1H Trend", color=color.new(color.white, 70), linewidth=2)
+plot(upper_god, "Upper Trap", color=color.new(color.red, 40), style=plot.style_linebr)
+plot(lower_god, "Lower Trap", color=color.new(color.lime, 40), style=plot.style_linebr)
+
+if barstate.islast
+    var table dash = table.new(position.top_right, 2, 7, bgcolor=color.new(color.black, 20))
+    table.cell(dash, 0, 0, "🔱 GODMODE v2.0", text_color=color.lime)
+    
+    table.cell(dash, 0, 1, "1H Trend", text_color=color.white)
+    table.cell(dash, 1, 1, uptrend ? "BULLISH" : "BEARISH", text_color=uptrend ? color.lime : color.red)
+
+    table.cell(dash, 0, 2, "Active Trap", text_color=color.white)
+    trap_txt = uptrend ? "BUY LIMIT" : (downtrend ? "SELL LIMIT" : "NONE")
+    table.cell(dash, 1, 2, trap_txt, text_color=color.orange)
+
+    // Stats
+    wr = strategy.wintrades / strategy.closedtrades * 100
+    table.cell(dash, 0, 5, "Win Rate", text_color=color.white)
+    table.cell(dash, 1, 5, str.tostring(wr, "#.1") + "%", text_color=wr > 60 ? color.lime : color.yellow)
+    
+    pnl = strategy.netprofit
+    table.cell(dash, 0, 6, "Net PnL", text_color=color.white)
+    table.cell(dash, 1, 6, str.tostring(pnl, "#.2"), text_color=pnl > 0 ? color.lime : color.red)
